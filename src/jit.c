@@ -312,7 +312,10 @@ static void fx_jit_init(void) {
       r->deps = realloc(r->deps, sizeof *r->deps * (size_t)(r->ndeps + 1));
       r->deps[r->ndeps++] = atoi(fx_jit_field(&deps, ','));
     }
-    if (r->thunk && r->thunk->kind == FX_M_EXTM) fx_jit_nrows++;
+    /* a row with no thunk stays, dead, so the index of each row is the one
+       that the calls of the unit pass to jit_ok and jit_call */
+    if (!r->thunk || r->thunk->kind != FX_M_EXTM) r->thunk = NULL;
+    fx_jit_nrows++;
   }
 #endif
 }
@@ -325,7 +328,7 @@ static void fx_jit_attach(const FxClass *c, FxMethod *m, int singleton) {
   int line = 0;
   for (int i = 0; i < fx_jit_nrows; i++) {
     FxJitRow *r = &fx_jit_rows[i];
-    if (r->name != m->name || r->sdef != singleton || strcmp(r->owner, c->name)) continue;
+    if (!r->thunk || r->name != m->name || r->sdef != singleton || strcmp(r->owner, c->name)) continue;
     if (!line) line = fx_line((const pm_node_t *)m->def);
     if (r->line != line || strcmp(r->file, file)) continue;
     if (!m->jit) m->jit = calloc(1, sizeof *m->jit);
