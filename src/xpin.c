@@ -94,6 +94,8 @@ static const struct fx_xpin_cmd {
   { "build",   fx_xpin_ruby,   "Build the native part that the settings name" },
   { "compile", fx_xpin_ruby,   "Make one binary from a Ruby file" },
   { "run",     fx_xpin_ruby,   "Run the program the fastest way that is ready" },
+  { "profile", fx_xpin_ruby,   "Run the program and keep the kinds of the arguments of its methods" },
+  { "promote", fx_xpin_ruby,   "Propose the files and the types of the next build from the profile" },
   { "check",   fx_xpin_ruby,   "Show the step of the project and what stops the next one" },
   { "status",  fx_xpin_ruby,   "Show the progress of a build in the background" },
   { "console", fx_xpin_ruby,   "Open IRB with the native part loaded" },

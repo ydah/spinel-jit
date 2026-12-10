@@ -35,6 +35,24 @@ typedef struct {
   int slot;
 } FxIvarCache;
 
+/* The kinds of the arguments of a method (jit.c): a row for each
+   combination that a call gave, the most common first. A method with
+   more combinations, or more arguments, is varied and keeps no more. */
+#define FX_PROF_ROWS 8
+#define FX_PROF_ARGS 8
+typedef struct {
+  uint64_t count;
+  uint8_t argc;
+  uint8_t key[FX_PROF_ARGS];   /* the kind of each argument (FX_T_*) */
+  uint8_t ret;                 /* the kind of the return value */
+} FxProfRow;
+
+typedef struct {
+  int nrows;
+  int varied;
+  FxProfRow rows[FX_PROF_ROWS];
+} FxProfile;
+
 typedef struct {
   sp_sym name;
   FxMethodKind kind;
@@ -54,6 +72,9 @@ typedef struct {
                                  (an alias of one); 0 for the method of its own name */
   sp_sym orig;                /* an alias: the name of the method it copies
                                  (Method#original_name); 0 for a method of its own name */
+  int sdef;                   /* a singleton method (fx_define_method) */
+  uint64_t calls;             /* FX_M_DEF: the count of calls (jit.c) */
+  FxProfile *prof;            /* FX_M_DEF: the kinds of the arguments, with FLUXPINEL_PROFILE */
 } FxMethod;
 
 typedef struct {

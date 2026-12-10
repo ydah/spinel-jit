@@ -43,6 +43,8 @@ static FxMethod *fx_method_copy(const FxMethod *m, int vis) {
   FxMethod *c = malloc(sizeof *c);
   *c = *m;
   c->vis = vis;
+  c->calls = 0;
+  c->prof = NULL;
   return c;
 }
 
@@ -97,6 +99,7 @@ static int fx_feature_required(const char *name) {
 
 static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
   if (!singleton && fx_always_private(m->name)) m->vis = FX_VIS_PRIVATE;
+  m->sdef = singleton;
   fx_table_put(singleton ? &c->smethods : &c->methods, m);
   if (!singleton && c->cls_id < 0 && c != L.object) fx_reopened_builtins++;
   if (!singleton && fx_fast_name(m->name)) fx_fast_dirty = 1;

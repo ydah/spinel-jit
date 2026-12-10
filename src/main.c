@@ -43,6 +43,7 @@
 #include "fx_tu.c"
 #include "bop_gen_out.c"
 #include "fluxpinel.h"
+#include "jit.c"
 #include "object.c"
 #include "walk.c"
 #include "builtin.c"

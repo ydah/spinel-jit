@@ -535,6 +535,11 @@ test: $(BUILD)/fluxpinel $(NAMES) park-audit
 	ruby test/irb_tty.rb $(BUILD)/fluxpinel
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/irb_tty.rb $(BUILD)/fluxpinel
 
+# The checks of the JIT that a comparison with CRuby does not make: the
+# kinds of the profile, and xpin profile and xpin promote (test/jit.rb).
+test-jit: all
+	ruby test/jit.rb $(BUILD)
+
 # Every call of a runtime function that parks the green thread gives up the
 # walker lock (FX_UNLOCKED). The audit reads the runtime for the functions
 # that park, so a change of spinel that adds one fails here.
@@ -975,5 +980,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
+.PHONY: all test test-jit park-audit host test-host test-embed test-valgrind oracle agree regress census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
         upgrade_spinel check-spinel-master clean FORCE

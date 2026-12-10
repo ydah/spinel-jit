@@ -812,6 +812,10 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
     return fx_yield_in(&b, argc, argv, 1, &me, NULL, 0, m, blk);
   }
   const pm_def_node_t *def = m->def;
+  /* the count of calls, and the kinds of the arguments with a profile
+     (jit.c); the method is heap memory that the callers see as const */
+  ((FxMethod *)m)->calls++;
+  const int prof = SP_UNLIKELY(fx_prof_on) && fx_prof_enabled() && fx_prof_args((FxMethod *)m, argc, argv);
   /* $~ is local to the method: the caller's registers come back on exit */
   sp_re_frame rf;
   int rx = fx_re_frame_enter(m, &rf);
@@ -823,6 +827,7 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
   sp_RbVal v = def->body ? fx_eval(&f, def->body) : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
+  if (prof) fx_prof_ret((FxMethod *)m, argc, argv, v);
   return v;
 }
 
