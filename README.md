@@ -9,7 +9,7 @@ describes the JIT, its status and its numbers.
 |---|---|---|
 | M0 | layer 1: the profile (`FLUXPINEL_PROFILE`), `xpin profile`, `xpin promote`, `rbs` in `spin.toml` | done |
 | M1 | layer 2, static: native variants in the kernel (`jit = "static"`), a new def takes them back, the JIT-forced run of the tests | done |
-| M2 | layer 2: the variants in a shared object, loaded from a cache | blocked: needs the unit mode of spinel (U1-U4) |
+| M2 | layer 2: the variants in a shared object, loaded from a cache | blocked: needs a threaded unit host runtime in spinel (docs/jit.md) |
 | M3 | layer 3: compile while the program runs | blocked: needs M2 |
 
 ### Where this repository comes from

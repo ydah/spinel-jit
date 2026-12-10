@@ -12,7 +12,7 @@ the parts that are not, and the numbers.
 |---|---|---|
 | 1 | The interpreter records each def: its calls and the kinds of its arguments. `xpin promote` proposes the files for `aot` and the RBS types of the next build. | done (M0) |
 | 2, static | `xpin build` with `jit = "static"` compiles native variants of the hot methods of the profile into the kernel. The interpreter calls a variant when the kinds of the arguments match. | done (M1) |
-| 2 | The variants go in a shared object that the interpreter loads at start, from a cache. | waits for the unit mode of spinel (U1-U4 of the separate compilation work) |
+| 2 | The variants go in a shared object that the interpreter loads at start, from a cache. | waits for a threaded unit host runtime in spinel (M2) |
 | 3 | The interpreter compiles a variant while the program runs, in a child process, and loads it. | waits for layer 2 |
 
 ## Milestones
@@ -21,8 +21,21 @@ the parts that are not, and the numbers.
 |---|---|---|---|
 | M0 | A1-A7 | done | `make test`, `make test-jit`, `make test-xpin`, `make test-host`, `make regress` |
 | M1 | B2, C1, C2, B5, B6 | done | the checks of M0, and the JIT-forced run of `make test-jit` |
-| M2 | B1, B3, B4, B7, B8, B9 | blocked: needs U1-U4 in spinel (a .so that shares the runtime of the host) | - |
+| M2 | B1, B3, B4, B7, B8, B9 | blocked: needs a threaded unit host runtime in spinel (see below) | - |
 | M3 | layer 3 | blocked: needs M2 | - |
+
+### What M2 waits for
+
+The unit mode of spinel is on the branch `units-runtime` of
+ydah/spinel (`f417f74a8`, on the pin `c37cf0644`). A unit loaded with
+`dlopen` calls the runtime of the host, which links
+`lib/libspinel_rt_unithost.a` whole. That archive is built without
+`SP_THREADS`, and units with threads are not tested yet. Fluxpinel links
+the threaded runtime (`libspinel_rt_mt.a`, `-DSP_THREADS`): its walker
+lock and its threads need it. M2 thus needs, in spinel, a threaded
+variant of the unit host runtime and a test of a unit in a threaded
+host. Then the pin moves to that branch, and B1, B3 and B4 load the unit
+of layer 2 static as a shared object.
 
 ## Layer 1: the profile
 

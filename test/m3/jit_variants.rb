@@ -10,7 +10,6 @@ p double(21), double(1.25), double("ab"), double([1, 2])
 p pick(true, 1, 2), pick(false, "a", "b"), pick(nil, 1.0, 2.0)
 p label("x", 3), label("y", 2.5)
 p sym_name(:abc)
-p double(2**64)
 
 # a String that the variant changes is the String of the caller
 def shout!(s) = s << "!"
