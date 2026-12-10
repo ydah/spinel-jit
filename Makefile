@@ -535,10 +535,25 @@ test: $(BUILD)/fluxpinel $(NAMES) park-audit
 	ruby test/irb_tty.rb $(BUILD)/fluxpinel
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/irb_tty.rb $(BUILD)/fluxpinel
 
-# The checks of the JIT that a comparison with CRuby does not make: the
-# kinds of the profile, and xpin profile and xpin promote (test/jit.rb).
+# The checks of the JIT (docs/jit.md). test/jit.rb has the ones that a
+# comparison with CRuby does not make: the kinds of the profile, and xpin
+# profile and xpin promote. Then the JIT-forced mode: the tests run once
+# with a profile; each method that ran goes in a unit of native variants
+# (tools/jit_gen.rb); a host build has the unit; and the tests run on it
+# with FLUXPINEL_JIT=force, where each call with the kinds of a variant
+# runs the variant, and compare with CRuby. JIT_DIR/jit.txt has the
+# methods that the unit left out, with the reason.
+JIT_DIR = $(BUILD)/jit
 test-jit: all
 	ruby test/jit.rb $(BUILD)
+	rm -rf $(JIT_DIR)/prof
+	mkdir -p $(JIT_DIR)/prof
+	FLUXPINEL_PROFILE=$(CURDIR)/$(JIT_DIR)/prof/%p.json ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS) \
+	  > $(JIT_DIR)/profile_run.txt
+	$(RUBY) tools/jit_gen.rb $(JIT_DIR)/jit.rb $(SPINEL)/spinel kernel 1 $(JIT_DIR)/prof/*.json
+	$(MAKE) host HOST=$(JIT_DIR)/host KERNEL=$(JIT_DIR)/jit.rb HOST_INT_OVERFLOW=PROMOTE
+	FLUXPINEL_JIT=force ruby test/run.rb --require kernel/fluxpinel_cruby.rb --require $(JIT_DIR)/jit.rb \
+	  $(JIT_DIR)/host/fluxpinel $(TEST_DIRS)
 
 # Every call of a runtime function that parks the green thread gives up the
 # walker lock (FX_UNLOCKED). The audit reads the runtime for the functions

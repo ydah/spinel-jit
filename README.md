@@ -1,3 +1,48 @@
+# spinel-jit: Fluxpinel with a JIT
+
+This repository is [Fluxpinel](https://github.com/matz/spinel/tree/master/fluxpinel)
+with the work on its JIT: the interpreter finds its hot methods, and
+spinel compiles native variants of them. [docs/jit.md](docs/jit.md)
+describes the JIT, its status and its numbers.
+
+| Milestone | What | Status |
+|---|---|---|
+| M0 | layer 1: the profile (`FLUXPINEL_PROFILE`), `xpin profile`, `xpin promote`, `rbs` in `spin.toml` | done |
+| M1 | layer 2, static: native variants in the kernel (`jit = "static"`), a new def takes them back, the JIT-forced run of the tests | done |
+| M2 | layer 2: the variants in a shared object, loaded from a cache | blocked: needs the unit mode of spinel (U1-U4) |
+| M3 | layer 3: compile while the program runs | blocked: needs M2 |
+
+### Where this repository comes from
+
+Fluxpinel lives in the directory `fluxpinel/` of spinel. The plan of the
+JIT puts each change there as a pull request. This repository deviates
+from that plan: the work is in a repository of its own, shaped like the
+standalone hasumikin/fluxpinel before its merge into spinel, so that one
+feature is one public repository.
+
+- The history is that of `fluxpinel/` of spinel at `c37cf0644`, with the
+  history of hasumikin/fluxpinel before the merge
+  (`git filter-repo --subdirectory-filter fluxpinel`, with the merge
+  commit grafted on its source). A merge back into `fluxpinel/` is thus a
+  `git subtree merge` or a series of pull requests of the commits after
+  the first one of this repository.
+- The build reads a pinned spinel: `SPINEL_COMMIT` names the commit, and
+  `make deps` fetches it into `spinel/`, which git does not track.
+  `make upgrade_spinel` moves the pin and `make check-spinel-master`
+  checks the master of spinel (docs/development.md).
+- `FLUXPINEL_JIT=off` gives the behavior of Fluxpinel with no JIT at
+  each commit.
+
+```sh
+make deps            # fetch and build the pinned spinel into spinel/
+make gems
+make
+make test            # the tests of Fluxpinel
+make test-jit        # the checks of the JIT, and the JIT-forced run
+```
+
+The rest of this README is the README of Fluxpinel.
+
 # Fluxpinel
 
 Fluxpinel is a Ruby implementation with two engines on one runtime:
@@ -463,11 +508,11 @@ can change while it runs.
 
 ## Build from a checkout
 
-This section is for work on Fluxpinel itself. Fluxpinel is the directory
-`fluxpinel` of the repository of spinel. Run the commands of this section
-in that directory. A build from a checkout needs git, a C compiler, libffi
-and Ruby for the build tools. `make deps` builds the spinel of the
-repository in place. On macOS, install libffi and OpenSSL with Homebrew
+This section is for work on Fluxpinel itself. In this repository, the
+build reads the spinel of `spinel/`, at the commit of `SPINEL_COMMIT`. A
+build from a checkout needs git, a C compiler, libffi and Ruby for the
+build tools. `make deps` fetches that commit of spinel into `spinel/` and
+builds it in place. On macOS, install libffi and OpenSSL with Homebrew
 (`brew install libffi openssl`); the Makefile finds them there.
 
 `make deps` then runs `make libs`. `make libs` fetches the libraries of
@@ -491,7 +536,6 @@ When the spinel of the repository is built, run `make libs` in place of
 compares with the ffi gem under CRuby.
 
 ```sh
-cd fluxpinel
 make deps
 make gems
 make

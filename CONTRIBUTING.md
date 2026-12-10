@@ -1,21 +1,27 @@
 # Contributing
 
-Fluxpinel takes pull requests. This document gives the rules for a change
-of the directory `fluxpinel`. The rules of the repository are in the
-[CONTRIBUTING.md](../CONTRIBUTING.md) of spinel. For the build, see the
+Fluxpinel takes pull requests. This document gives the rules for a
+change of this repository, which is Fluxpinel with the work on its JIT
+([docs/jit.md](docs/jit.md)). The rules of spinel are in its
+[CONTRIBUTING.md](https://github.com/matz/spinel/blob/master/CONTRIBUTING.md).
+This repository does not change spinel: a change that spinel needs goes
+to spinel as a pull request of its own, with a demo. For the build, see the
 [README](README.md). For the work flow and the checks,
 see [docs/development.md](docs/development.md). For the design, see
 [docs/design.md](docs/design.md).
 
 ## Before a pull request
 
-Run these checks on your change, in the directory `fluxpinel`:
+Run these checks on your change:
 
 ```sh
 make test
+make test-jit
 make test-host
 make regress
 ```
+
+`FLUXPINEL_JIT=off` must give the behavior of Fluxpinel with no JIT.
 
 ## Tests
 
