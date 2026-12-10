@@ -23,6 +23,7 @@ require_relative "xpin/console"
 require_relative "xpin/spin"
 require_relative "xpin/profile"
 require_relative "xpin/promote"
+require_relative "xpin/jit"
 
 module Fluxpinel
   module Xpin

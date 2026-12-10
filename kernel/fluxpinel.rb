@@ -27,4 +27,8 @@ module Fluxpinel
   native_func :call, [:any, :string, :any], :any, "fx_api_call"
   native_func :session, [], :any, "fx_api_session"
   native_func :feed, [:any, :string], :string, "fx_api_feed"
+  # the JIT (src/jit.c): whether a variant of FxJit stands for the method
+  # of its row, and a call of that method by the interpreter
+  native_func :jit_ok, [:int], :int, "fx_api_jit_ok"
+  native_func :jit_call, [:int, :any], :any, "fx_api_jit_call"
 end

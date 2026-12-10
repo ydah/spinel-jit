@@ -91,7 +91,10 @@ module FluxpinelCRuby
     "fx_api_eval" => ->(src) { FluxpinelCRuby.fresh.eval(src) },
     "fx_api_call" => ->(obj, name, args) { obj.public_send(name, *args) },
     "fx_api_session" => -> { Session.new },
-    "fx_api_feed" => ->(session, line) { session.feed(line) }
+    "fx_api_feed" => ->(session, line) { session.feed(line) },
+    # FxJit under CRuby: each variant stands for its method
+    "fx_api_jit_ok" => ->(_row) { 1 },
+    "fx_api_jit_call" => ->(_row, _args) { raise NotImplementedError, "Fluxpinel.jit_call under CRuby" }
   }.freeze
 end
 

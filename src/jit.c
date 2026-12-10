@@ -9,6 +9,10 @@
 
 #include "fluxpinel.h"
 
+static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name);   /* object.c */
+static __attribute__((noreturn)) void fx_no_method_args(sp_RbVal self, const char *name, int argc, sp_RbVal *argv,
+                                                        int why);
+
 /* The kind of a value, for the rows of a method. The JIT compiles a
    method for one combination of kinds, so two values of one kind must
    be one type for spinel. */
@@ -203,3 +207,199 @@ static void fx_prof_dump(void) {
   fputs("\n]}\n", f);
   fclose(f);
 }
+
+/* ---- the native variants of a method (layer 2, docs/jit.md) ----
+
+   A host build whose kernel has the module FxJit (made by `xpin build`
+   with jit = "static", or by make test-jit) has a native variant of some
+   methods of the program for some kinds of arguments. FxJit.jit_table
+   tells them: one line for each variant,
+
+     file TAB line TAB name TAB owner TAB singleton TAB variant TAB kinds TAB deps
+
+   kinds are the kinds of the arguments (fx_type_names) and deps are the
+   rows of the variants that the body calls, by their index. A def of the
+   program at that file and line gets the variants (fx_jit_attach). A call
+   with those kinds runs the variant with no walker lock; any other call
+   walks the def. A new def of the name, or of a name that the body calls,
+   takes the variant back (fx_jit_redefined). A def in a builtin class
+   takes all of them back: spinel compiled its operators as C. */
+
+#define FX_JIT_VARIANTS 4
+
+typedef struct {
+  const char *file;
+  int line;
+  sp_sym name;
+  const char *owner;
+  int sdef;
+  const FxMethod *thunk;      /* the FX_M_EXTM of the variant in FxJit */
+  int argc;
+  uint8_t key[FX_PROF_ARGS];
+  int *deps, ndeps;
+  int attached;               /* a def of the program has the row */
+  int dead;                   /* a def took the row back */
+} FxJitRow;
+
+struct FxJitSet {
+  int n;
+  int rows[FX_JIT_VARIANTS];
+};
+
+static FxJitRow *fx_jit_rows;
+static int fx_jit_nrows;
+static int fx_jit_off;        /* a def in a builtin class: no variant runs */
+static sp_RbVal fx_jit_mod;   /* the module FxJit; a GC root */
+static unsigned long long fx_jit_ncalls;   /* the calls that ran a variant */
+
+/* FLUXPINEL_JIT=force tells on stderr how many calls ran a variant. */
+static void fx_jit_report(void) {
+  fprintf(stderr, "fluxpinel: jit: %llu calls ran a native variant\n", fx_jit_ncalls);
+}
+
+static int fx_type_of_name(const char *s, size_t n) {
+  for (int t = 0; t < FX_T_COUNT; t++)
+    if (strlen(fx_type_names[t]) == n && !memcmp(fx_type_names[t], s, n)) return t;
+  return FX_T_OTHER;
+}
+
+/* The next field of a line of the table, up to sep. */
+static char *fx_jit_field(char **p, char sep) {
+  char *s = *p, *e = strchr(s, sep);
+  if (e) { *e = 0; *p = e + 1; } else *p = s + strlen(s);
+  return s;
+}
+
+/* Reads FxJit.jit_table, after fx_host_init. FLUXPINEL_JIT=off leaves the
+   table unread, so the walker runs as with no FxJit. */
+static void fx_jit_init(void) {
+#ifdef FX_KERNEL
+  const char *mode = getenv("FLUXPINEL_JIT");
+  if (mode && !strcmp(mode, "off")) return;
+  FxClass *k = NULL;
+  for (int i = 0; i < L.nbuiltins && !k; i++)
+    if (fx_kernel_cls(L.builtins[i]->cls_id) && !strcmp(L.builtins[i]->name, "FxJit")) k = L.builtins[i];
+  if (!k) return;
+  if (mode && !strcmp(mode, "force")) atexit(fx_jit_report);
+  fx_jit_mod = fx_class_box(k);
+  _sp_gc_root_push((void **)((uintptr_t)&fx_jit_mod | (uintptr_t)1));
+  sp_RbVal t;
+  if (!sp_ext_send(fx_jit_mod, "jit_table", 0, NULL, &t) || !fx_is_string(t)) return;
+  char *text = strdup(sp_poly_recv_s(t, "jit_table")), *p = text;
+  int cap = 0;
+  while (*p) {
+    char *line = fx_jit_field(&p, '\n'), *q = line;
+    if (!*line) continue;
+    if (fx_jit_nrows == cap) {
+      cap = cap ? cap * 2 : 64;
+      fx_jit_rows = realloc(fx_jit_rows, sizeof *fx_jit_rows * (size_t)cap);
+    }
+    FxJitRow *r = &fx_jit_rows[fx_jit_nrows];
+    memset(r, 0, sizeof *r);
+    r->file = fx_jit_field(&q, '\t');
+    r->line = atoi(fx_jit_field(&q, '\t'));
+    r->name = sp_sym_intern(fx_jit_field(&q, '\t'));
+    r->owner = fx_jit_field(&q, '\t');
+    r->sdef = atoi(fx_jit_field(&q, '\t'));
+    r->thunk = fx_table_get(&k->smethods, sp_sym_intern(fx_jit_field(&q, '\t')));
+    char *kinds = fx_jit_field(&q, '\t');
+    while (*kinds && r->argc < FX_PROF_ARGS) {
+      char *kd = fx_jit_field(&kinds, ',');
+      r->key[r->argc++] = (uint8_t)fx_type_of_name(kd, strlen(kd));
+    }
+    char *deps = fx_jit_field(&q, '\t');
+    while (*deps) {
+      r->deps = realloc(r->deps, sizeof *r->deps * (size_t)(r->ndeps + 1));
+      r->deps[r->ndeps++] = atoi(fx_jit_field(&deps, ','));
+    }
+    if (r->thunk && r->thunk->kind == FX_M_EXTM) fx_jit_nrows++;
+  }
+#endif
+}
+
+/* A def of the program: the variants of the rows of its file, line and
+   name. */
+static void fx_jit_attach(const FxClass *c, FxMethod *m, int singleton) {
+  const FxSource *s = fx_source_of((const pm_node_t *)m->def);
+  const char *file = s->real ? s->real : s->path;
+  int line = 0;
+  for (int i = 0; i < fx_jit_nrows; i++) {
+    FxJitRow *r = &fx_jit_rows[i];
+    if (r->name != m->name || r->sdef != singleton || strcmp(r->owner, c->name)) continue;
+    if (!line) line = fx_line((const pm_node_t *)m->def);
+    if (r->line != line || strcmp(r->file, file)) continue;
+    if (!m->jit) m->jit = calloc(1, sizeof *m->jit);
+    if (m->jit->n == FX_JIT_VARIANTS) break;
+    m->jit->rows[m->jit->n++] = i;
+    r->attached = 1;
+    r->dead = 0;
+  }
+}
+
+/* A def of name in c, of any kind: the rows of another def of the name
+   die, and the rows whose bodies call a dead row. */
+static void fx_jit_redefined(const FxClass *c, const FxMethod *m, int singleton) {
+  if (!singleton && c->cls_id < 0 && c != L.object) fx_jit_off = 1;
+  int changed = 0;
+  for (int i = 0; i < fx_jit_nrows; i++) {
+    FxJitRow *r = &fx_jit_rows[i];
+    if (r->dead || r->name != m->name || r->sdef != singleton || strcmp(r->owner, c->name)) continue;
+    int mine = 0;
+    for (int j = 0; m->jit && j < m->jit->n; j++) mine |= m->jit->rows[j] == i;
+    if (!mine) r->dead = changed = 1;
+  }
+  while (changed) {
+    changed = 0;
+    for (int i = 0; i < fx_jit_nrows; i++)
+      for (int j = 0; !fx_jit_rows[i].dead && j < fx_jit_rows[i].ndeps; j++)
+        if (fx_jit_rows[fx_jit_rows[i].deps[j]].dead) fx_jit_rows[i].dead = changed = 1;
+  }
+}
+
+/* Runs the variant of m for the kinds of argv, when it has one that is
+   live: *out gets the value, and the answer is 1. 0 leaves the call to
+   the walker. */
+static int fx_jit_try(const FxMethod *m, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (fx_jit_off || argc > FX_PROF_ARGS || L.kwhash) return 0;
+  uint8_t key[FX_PROF_ARGS] = { 0 };
+  fx_jit_key(argc, argv, key);
+  for (int i = 0; i < m->jit->n; i++) {
+    const FxJitRow *r = &fx_jit_rows[m->jit->rows[i]];
+    if (r->dead || r->argc != argc || memcmp(r->key, key, (size_t)argc)) continue;
+    fx_jit_ncalls++;
+    *out = fx_extm_invoke(r->thunk, fx_jit_mod, argc, argv, NULL);
+    return 1;
+  }
+  return 0;
+}
+
+#ifdef FX_KERNEL
+/* The calls of a variant into Fluxpinel (kernel/fluxpinel.rb): whether the
+   row i still stands for the method of the program, and a call of that
+   method by the walker when it does not. A body checks a row before it
+   calls the variant of another method of the unit. */
+sp_int fx_api_jit_ok(sp_int i) {
+  const FxJitRow *r = &fx_jit_rows[i];
+  return !fx_jit_off && r->attached && !r->dead;
+}
+
+/* the method of the program that row r stands for, by the walker */
+static sp_RbVal fx_jit_walk(const FxJitRow *r, int argc, sp_RbVal *argv) {
+  FxClass *k = r->sdef || strcmp(r->owner, "Object") ? fx_class_named(r->owner) : L.object;
+  sp_RbVal self = !k ? sp_box_nil() : r->sdef ? fx_class_box(k) : L.main;
+  const FxMethod *m = !k ? NULL : r->sdef ? fx_find_smethod(k, r->name) : fx_find_method(k, r->name);
+  if (!m) fx_no_method_args(self, sp_sym_to_s(r->name), argc, argv, FX_MISS_METHOD);
+  return fx_invoke(m, self, argc, argv);
+}
+
+sp_RbVal fx_api_jit_call(sp_int i, sp_RbVal args) {
+  SP_GC_ROOT_RBVAL(args);
+  int argc = (int)sp_poly_length(args);
+  if (argc > FX_PROF_ARGS) argc = FX_PROF_ARGS;
+  sp_RbVal argv[FX_PROF_ARGS + 1];
+  for (int j = 0; j < argc; j++) argv[j] = sp_poly_arr_get(args, j);
+  sp_RbVal out;
+  FX_LOCKED(out = fx_jit_walk(&fx_jit_rows[i], argc, argv));
+  return out;
+}
+#endif

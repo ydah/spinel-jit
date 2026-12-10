@@ -395,6 +395,7 @@ static void fx_body(void) {
   _sp_gc_root_push((void **)((uintptr_t)&L.popens | (uintptr_t)1));
   fx_object_init();
   fx_host_init();
+  fx_jit_init();
   fx_hash_init();
   fx_array_init();
   fx_exc_hooks();

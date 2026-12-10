@@ -6,6 +6,8 @@
 #   on_stale = "interpret"   # what `xpin run` does with an old native part
 #   notice = "on"            # "off": `xpin run` does not tell what it does
 #   rbs = "sig"              # the directory of RBS files that spinel reads (--rbs)
+#   jit = "static"           # native variants of the hot methods of the profile
+#                            # (xpin profile) go in the build; "off" by default
 #
 # Each value is a string. spin reads the other sections of the file. This
 # reader looks at one more thing only: whether [dependencies] has a line.
@@ -13,12 +15,13 @@
 module Fluxpinel
   module Xpin
     class Settings
-      KEYS = %w[aot main on_stale notice rbs].freeze
+      KEYS = %w[aot main on_stale notice rbs jit].freeze
+      JIT = %w[off static].freeze
       ON_STALE = %w[interpret build ask].freeze
       NOTICE = %w[on off].freeze
       MAIN = /\A[A-Z]\w*(::[A-Z]\w*)*\.[a-z_]\w*[?!]?\z/
 
-      attr_reader :path, :aot, :main, :on_stale, :rbs
+      attr_reader :path, :aot, :main, :on_stale, :rbs, :jit
 
       # `xpin run` tells what it does with an old native part
       def notice?
@@ -72,6 +75,8 @@ module Fluxpinel
         @aot = values["aot"]
         @main = values["main"]
         @rbs = values["rbs"]
+        @jit = values["jit"] || "off"
+        raise Failure, "#{path}: jit is not one of #{JIT.join(', ')}" unless JIT.include?(@jit)
         @on_stale = values["on_stale"] || "interpret"
         @notice = (values["notice"] || "on") == "on"
         @dependencies = values["dependencies"] == true

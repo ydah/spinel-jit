@@ -71,6 +71,22 @@ Dir.mktmpdir do |tmp|
   _, _, st = Open3.capture3(XPIN, "promote", "--min", "100", "--write", chdir: proj)
   check("xpin promote --write", st.success? && File.read(File.join(proj, "sig/score.rbs")).include?("def self.score"))
 
+  # jit = "static": xpin build puts the variants of the hot methods of the
+  # profile in the binary, and the binary runs them
+  fib = File.join(tmp, "fib")
+  FileUtils.cp_r(File.join(HERE, "fib"), fib)
+  out, err, st = Open3.capture3({ "FLUXPINEL_JIT" => "force" }, XPIN, "profile", "--", "15", chdir: fib)
+  check("xpin profile of fib", st.success? && out == "610\n27.5\n", "#{out}#{err}")
+  out, err, st = Open3.capture3({ "FLUXPINEL_JIT" => "force" }, XPIN, "build", chdir: fib)
+  check("xpin build with jit = static", st.success? && err.include?("the unit has 2 native variants"), "#{out}#{err}")
+  binary = File.join(fib, "build/xpin/fluxpinel")
+  out, err, st = Open3.capture3({ "FLUXPINEL_JIT" => "force" }, binary, "bin/main.rb", "25", chdir: fib)
+  check("the variants run", st.success? && out == "75025\n27.5\n" && err.include?("jit: 3 calls ran a native variant"),
+        "#{out}#{err}")
+  out, err, st = Open3.capture3({ "FLUXPINEL_JIT" => "off" }, binary, "bin/main.rb", "25", chdir: fib)
+  check("FLUXPINEL_JIT=off runs no variant", st.success? && out == "75025\n27.5\n" && !err.include?("jit:"), "#{out}#{err}")
+  out, _, st = Open3.capture3(XPIN, "run", "--", "25", chdir: fib)
+  check("xpin run runs the binary", st.success? && out == "75025\n27.5\n", out)
   # the proposal of xpin promote, with rbs = "sig", makes a build
   aot = File.join(tmp, "aot")
   FileUtils.cp_r(File.join(HERE, "proj"), aot)

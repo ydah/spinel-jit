@@ -815,6 +815,10 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
   /* the count of calls, and the kinds of the arguments with a profile
      (jit.c); the method is heap memory that the callers see as const */
   ((FxMethod *)m)->calls++;
+  if (SP_UNLIKELY(m->jit) && !blk) {
+    sp_RbVal out;
+    if (fx_jit_try(m, argc, argv, &out)) return out;
+  }
   const int prof = SP_UNLIKELY(fx_prof_on) && fx_prof_enabled() && fx_prof_args((FxMethod *)m, argc, argv);
   /* $~ is local to the method: the caller's registers come back on exit */
   sp_re_frame rf;

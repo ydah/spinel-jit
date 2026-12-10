@@ -75,6 +75,7 @@ typedef struct {
   int sdef;                   /* a singleton method (fx_define_method) */
   uint64_t calls;             /* FX_M_DEF: the count of calls (jit.c) */
   FxProfile *prof;            /* FX_M_DEF: the kinds of the arguments, with FLUXPINEL_PROFILE */
+  struct FxJitSet *jit;       /* FX_M_DEF: the native variants of the def (jit.c), or NULL */
 } FxMethod;
 
 typedef struct {

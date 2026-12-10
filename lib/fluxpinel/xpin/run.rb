@@ -56,7 +56,8 @@ module Fluxpinel
         flags = build.packages_of_last || (running ? nil : build.packages(false, quiet: true)) if @settings.dependencies?
         flags ||= Flags.new("", false)
         with_c = !flags.links.empty?
-        interpret(script, rest, flags) unless @settings.aot || with_c
+        jit = @settings.jit == "static" && File.file?(File.join(@root, Profile::FILE))
+        interpret(script, rest, flags) unless @settings.aot || with_c || jit
 
         mode = with_c ? "build" : @settings.on_stale
         mode = ask(reason) if mode == "ask"

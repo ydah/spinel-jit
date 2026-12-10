@@ -107,15 +107,17 @@ module Fluxpinel
         aot = settings.aot
         start = now
         flags = packages(allow)
-        if aot.nil? && flags.links.empty?
+        jit = settings.jit == "static" ? jit_unit(settings, source) : nil
+        if aot.nil? && jit.nil? && flags.links.empty?
           raise Failure, "#{settings.path}: [fluxpinel] has no aot and no package has C code, " \
                          "so the project has no native part"
         end
         sources = []
         kernel = nil
-        if aot
+        if aot || jit
           kernel_c = File.join(@work, "kernel.c")
-          step("spinel compiles #{aot}") { spinel(source, kernel_c, settings, flags) }
+          what = [aot, jit && "the native variants of #{Profile::FILE}"].compact.join(" and ")
+          step("spinel compiles #{what}") { spinel(jit || source, kernel_c, settings, flags) }
           kernel = File.read(kernel_c)
           File.write(File.join(@work, "kernel_defines.h"), defines_of(kernel))
           sources = sources_of(kernel)
@@ -141,7 +143,8 @@ module Fluxpinel
         File.write(File.join(@out, "built"),
                    Record.text(stamp: @kit.stamp, aot: settings.aot, main: settings.main, flags: flags.text,
                                started: started, seconds: format("%.1f", took),
-                               sources: [File.realpath(settings.path), *sources, *rbs_files(settings)]))
+                               sources: [File.realpath(settings.path), *sources.reject { |f| f.start_with?(@out + "/") },
+                                         *rbs_files(settings), *(jit ? [File.join(@root, Profile::FILE)] : [])]))
         say "built #{OUT}/fluxpinel in #{seconds(took)}"
       end
 
@@ -194,6 +197,30 @@ module Fluxpinel
         args.push("--ext-entry", settings.main) if settings.main
         args.push("--rbs", rbs_dir(settings)) if settings.rbs
         sh(args.shelljoin + " " + flags.text)
+      end
+
+      # The kernel with the native variants of the methods of the profile
+      # (jit.rb): a file that requires the file of aot and the unit, or
+      # nil when the unit has no variant. FLUXPINEL_JIT=force takes each
+      # method that ran once, for the tests; else a method needs JIT_MIN
+      # calls.
+      JIT_MIN = 1000
+      def jit_unit(settings, source)
+        profile = File.join(@root, Profile::FILE)
+        return nil unless File.file?(profile)
+        min = ENV["FLUXPINEL_JIT"] == "force" ? 1 : JIT_MIN
+        jit = Jit.new(spinel: @kit.spinel, kernel: @kit.kernel, overflow: @kit.overflow, work: @work,
+                      cc: [*(@kit.cpath.empty? ? [] : ["CPATH=#{@kit.cpath.shellescape}"]), @kit.cc].join(" "),
+                      cflags: @kit.cflags)
+        text, rows = jit.unit(Profile.read(profile)["methods"], min: min)
+        File.write(File.join(@work, "jit_left_out.txt"),
+                   jit.left_out.map { |m, why| "#{m['file']}:#{m['line']} #{m['name']}: #{why}\n" }.join)
+        return nil unless text
+        say "the unit has #{rows} native variants (#{jit.left_out.size} methods left out: #{OUT}/work/jit_left_out.txt)"
+        File.write(File.join(@work, "jit.rb"), text)
+        main = File.join(@work, "jit_kernel.rb")
+        File.write(main, "#{source ? "require_relative #{Jit.relative(source, @work).inspect}\n" : ''}require_relative \"jit\"\n")
+        main
       end
 
       # The directory of the RBS files (rbs of [fluxpinel]), which spinel
