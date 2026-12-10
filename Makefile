@@ -53,12 +53,24 @@
 #   make optcarrot
 #               run optcarrot under CRuby and Fluxpinel and compare the
 #               checksums (OPTCARROT_FRAMES=n for a short run)
+#   make upgrade_spinel
+#               move the pin to the master of spinel, then build and run
+#               test, test-host and regress
+#   make check-spinel-master
+#               build and check Fluxpinel on the master of spinel in a
+#               clone of its own, the pin unmoved, and find the commit of
+#               spinel that breaks it (tools/spinel_master.rb)
 #
-# SPINEL points at a built spinel checkout: the repository that holds this
-# directory, by default. Set it in config.mk (not tracked) to use another
-# one, e.g. `SPINEL = $(HOME)/src/spinel`.
+# SPINEL points at a built spinel checkout, spinel/ by default (git does
+# not track it). Set it on the command line or in config.mk (not tracked)
+# to use another one, e.g. `SPINEL = $(HOME)/src/spinel`. The checkout
+# must be at the commit in SPINEL_COMMIT; SPINEL_PIN=0 turns the check
+# off, e.g. to run on another spinel commit.
 
 -include config.mk
+DEPS_SPINEL = $(CURDIR)/spinel
+SPINEL_URL ?= https://github.com/matz/spinel.git
+SPINEL_COMMIT := $(shell cat SPINEL_COMMIT)
 # A source archive (make dist) has the file .fluxpinel-dist, which holds
 # the commit of its spinel source, and the source in deps/spinel. A build
 # there has no git and no CRuby: it is a bootstrap build, it builds the
@@ -70,9 +82,18 @@ SPINEL ?= $(CURDIR)/deps/spinel
 BOOTSTRAP ?= 1
 SPINEL_BUILT = $(SPINEL)/.fluxpinel-built
 else
-SPINEL ?= $(abspath $(CURDIR)/..)
+SPINEL ?= $(DEPS_SPINEL)
 SPINEL_BUILT =
-ifeq ($(filter deps gems libs clean,$(MAKECMDGOALS)),)
+SPINEL_PIN ?= 1
+ifeq ($(filter deps gems libs clean upgrade_spinel check-spinel-master,$(MAKECMDGOALS)),)
+ifeq ($(SPINEL_PIN),1)
+SPINEL_HEAD := $(shell git -C $(SPINEL) rev-parse HEAD 2>/dev/null)
+ifneq ($(SPINEL_HEAD),$(SPINEL_COMMIT))
+$(error $(SPINEL) is at $(or $(SPINEL_HEAD),no commit), and SPINEL_COMMIT is $(SPINEL_COMMIT). \
+  $(if $(filter $(DEPS_SPINEL),$(SPINEL)),Run `make deps`,Check out SPINEL_COMMIT in $(SPINEL)), \
+  or pass SPINEL_PIN=0)
+endif
+endif
 ifeq ($(wildcard $(SPINEL)/lib/libspinel_rt.a),)
 $(error The spinel of $(SPINEL) is not built. Run `make deps`)
 endif
@@ -904,15 +925,55 @@ test-rbenv-archive:
 	ruby test/xpin.rb $(CURDIR)/$(RBENV_TEST)/prefix/bin $(CURDIR)/$(RBENV_TEST)/prefix $(CURDIR) $(SPINEL)
 endif
 
-# Builds the spinel of SPINEL in place, with a make of its own: the
-# variables of this make (BUILD, PREFIX) are not the ones of spinel.
+# Fetches the pinned commit into spinel/ when it is not there, and builds
+# the spinel of SPINEL in place, with a make of its own: the variables of
+# this make (BUILD, PREFIX) are not the ones of spinel. A checkout that
+# SPINEL names elsewhere is yours: make deps only builds it.
 deps:
+ifeq ($(SPINEL),$(DEPS_SPINEL))
+	if [ ! -e $(DEPS_SPINEL)/.git ]; then \
+	  git init -q $(DEPS_SPINEL) && git -C $(DEPS_SPINEL) remote add origin $(SPINEL_URL); fi
+	if [ "$$(git -C $(DEPS_SPINEL) rev-parse -q --verify HEAD)" != "$(SPINEL_COMMIT)" ]; then \
+	  git -C $(DEPS_SPINEL) fetch -q --depth 1 origin $(SPINEL_COMMIT) && \
+	  git -C $(DEPS_SPINEL) checkout -q --detach FETCH_HEAD; fi
+endif
 	MAKEFLAGS= $(MAKE) -C $(SPINEL) deps
 	MAKEFLAGS= $(MAKE) -C $(SPINEL) -j$(SPINEL_JOBS)
 	$(MAKE) libs
+
+# Moves the pin to the master of spinel and checks Fluxpinel on it. It stops
+# when the checkout has changes. It does not commit: run make agree, then
+# commit SPINEL_COMMIT and tools/oracle_agree.txt.
+upgrade_spinel:
+	@if [ ! -e $(SPINEL)/.git ]; then \
+	  echo "upgrade_spinel: $(SPINEL) is not a git checkout" >&2; exit 1; fi
+	@if [ -n "$$(git -C $(SPINEL) status --porcelain)" ]; then \
+	  echo "upgrade_spinel: $(SPINEL) has changes" >&2; \
+	  git -C $(SPINEL) status --short >&2; exit 1; fi
+	git -C $(SPINEL) fetch -q $(SPINEL_URL) master
+	git -C $(SPINEL) checkout -q --detach FETCH_HEAD
+	MAKEFLAGS= $(MAKE) -C $(SPINEL) deps
+	MAKEFLAGS= $(MAKE) -C $(SPINEL) -j$(SPINEL_JOBS)
+	git -C $(SPINEL) rev-parse HEAD > SPINEL_COMMIT
+	@$(MAKE) libs && $(MAKE) all && $(MAKE) test && $(MAKE) test-host && $(MAKE) regress || { \
+	  echo "upgrade_spinel: the check failed on $$(cat SPINEL_COMMIT)." \
+	    "The pin was $(SPINEL_COMMIT)." >&2; exit 1; }
+	@echo "upgrade_spinel: SPINEL_COMMIT is $$(cat SPINEL_COMMIT), from $(SPINEL_COMMIT)."
+	@echo "upgrade_spinel: run make agree before the commit."
+
+# Fluxpinel on the master of spinel, with the pin unmoved: a clone of spinel
+# of its own (SPINEL_MASTER_DIR), built at master, and make all, test,
+# test-host and regress on it under build/master. One line goes to
+# SPINEL_MASTER_REPORT; a failure is bisected to the commit of spinel that
+# brought it. Run it each night (cron) to know what a pin move will meet.
+SPINEL_MASTER_DIR ?= $(CURDIR)/deps/spinel-master
+SPINEL_MASTER_REPORT ?= $(BUILD)/master/report.md
+check-spinel-master:
+	ruby tools/spinel_master.rb check --dir $(SPINEL_MASTER_DIR) --url $(SPINEL_URL) \
+	  --report $(SPINEL_MASTER_REPORT) --jobs $(SPINEL_JOBS)
 
 clean:
 	rm -rf $(BUILD)
 
 .PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
-        clean FORCE
+        upgrade_spinel check-spinel-master clean FORCE
