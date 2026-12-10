@@ -21,6 +21,8 @@ require_relative "xpin/status"
 require_relative "xpin/check"
 require_relative "xpin/console"
 require_relative "xpin/spin"
+require_relative "xpin/profile"
+require_relative "xpin/promote"
 
 module Fluxpinel
   module Xpin
@@ -34,6 +36,8 @@ module Fluxpinel
       when "build" then Build.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "compile" then return Compile.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "run" then Run.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
+      when "profile" then Profile.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
+      when "promote" then return Promote.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "status" then return Status.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "check" then return Check.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "console" then Console.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)

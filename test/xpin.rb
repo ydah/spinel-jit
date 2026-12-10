@@ -291,7 +291,7 @@ def section_failures(checks, root, _prefix, _sources)
     ["no spin.toml", { "spin.toml" => nil }, /\Axpin: no spin\.toml in /],
     ["no aot", { "spin.toml" => toml }, /spin\.toml: \[fluxpinel\] has no aot/],
     ["a setting that is not one", { "spin.toml" => toml + "aot = \"lib/aot.rb\"\nkernel = \"x\"\n" },
-     /spin\.toml:6: \[fluxpinel\] has no setting kernel \(the settings: aot, main, on_stale, notice\)/],
+     /spin\.toml:6: \[fluxpinel\] has no setting kernel \(the settings: aot, main, on_stale, notice, rbs\)/],
     ["a value that is not a string", { "spin.toml" => toml + "aot = [\"lib/aot.rb\"]\n" },
      /spin\.toml:5: the value of aot is not a string/],
     ["an aot that is not a file", { "spin.toml" => toml + "aot = \"lib/nope.rb\"\n" }, /aot names lib\/nope\.rb, which is not a file/],

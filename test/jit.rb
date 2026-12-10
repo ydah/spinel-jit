@@ -1,5 +1,6 @@
 # jit.rb -- the checks of the JIT (docs/jit.md) that a comparison with
-# CRuby does not make: the kinds of the profile (src/jit.c).
+# CRuby does not make: the kinds of the profile (src/jit.c) and the
+# commands xpin profile and xpin promote.
 #
 # Usage: ruby test/jit.rb BUILD_DIR
 
@@ -55,6 +56,38 @@ Dir.mktmpdir do |tmp|
   out, = Open3.capture3(FX, File.join(HERE, "kinds.rb"))
   check("no profile", out.empty? && Dir.glob(File.join(tmp, "*")) == [File.join(tmp, "profile.json")])
 
+  # xpin profile adds a run to the last ones; xpin promote proposes
+  proj = File.join(tmp, "proj")
+  FileUtils.cp_r(File.join(HERE, "proj"), proj)
+  2.times { Open3.capture3(XPIN, "profile", "--", "300", chdir: proj) }
+  prof = JSON.parse(File.read(File.join(proj, ".fluxpinel/profile.json")))["methods"].to_h { |m| [m["name"], m] }
+  check("xpin profile adds the runs", prof.dig("score", "calls") == 600, prof["score"].inspect)
+  out, err, st = Open3.capture3(XPIN, "promote", "--min", "100", chdir: proj)
+  check("xpin promote", st.success? && out.include?("aot: lib/score.rb") &&
+        out.include?("def self.score: (Integer, Float) -> Float") &&
+        out.include?("require_relative \"score\""), "#{out}#{err}")
+  check("xpin promote leaves out a file that spinel refuses", out.include?("skip lib/refused.rb"), out)
+  check("xpin promote writes nothing", !File.exist?(File.join(proj, "sig")))
+  _, _, st = Open3.capture3(XPIN, "promote", "--min", "100", "--write", chdir: proj)
+  check("xpin promote --write", st.success? && File.read(File.join(proj, "sig/score.rbs")).include?("def self.score"))
+
+  # the proposal of xpin promote, with rbs = "sig", makes a build
+  aot = File.join(tmp, "aot")
+  FileUtils.cp_r(File.join(HERE, "proj"), aot)
+  File.write(File.join(aot, "lib/aot.rb"), "module App\n  def self.hi = 1\nend\n")
+  File.write(File.join(aot, "spin.toml"), "#{File.read(File.join(aot, 'spin.toml'))}\n[fluxpinel]\naot = \"lib/aot.rb\"\n" \
+             "on_stale = \"interpret\"\nnotice = \"off\"\n")
+  Open3.capture3(XPIN, "profile", "--", "2000", chdir: aot)
+  out, err, st = Open3.capture3(XPIN, "promote", "--write", chdir: aot)
+  check("xpin promote --write with aot", st.success? && File.read(File.join(aot, "lib/aot.rb")).include?("require_relative \"score\"") &&
+        out.include?("needs rbs = \"sig\""), "#{out}#{err}")
+  File.write(File.join(aot, "spin.toml"), "#{File.read(File.join(aot, 'spin.toml'))}rbs = \"sig\"\n")
+  out, err, st = Open3.capture3(XPIN, "build", chdir: aot)
+  log = File.read(File.join(aot, "build/xpin/build.log"))
+  check("xpin build of the proposal", st.success? && log.include?("--rbs #{File.realpath(aot)}/sig") &&
+        File.read(File.join(aot, "build/xpin/work/kernel.c")).include?("Score_s_score"), "#{out}#{err}")
+  out, = Open3.capture3(File.join(aot, "build/xpin/fluxpinel"), "bin/main.rb", "2000", chdir: aot)
+  check("the binary of the proposal", out == "4997500.0\n", out)
 end
 
 puts "#{$count - $failed}/#{$count} passed"

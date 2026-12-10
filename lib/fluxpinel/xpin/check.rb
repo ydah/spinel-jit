@@ -50,6 +50,14 @@ module Fluxpinel
         files.empty? ? project : each_file(files)
       end
 
+      # What spinel tells about FILE alone (xpin promote).
+      def report_of(file)
+        @settings ||= Settings.read(File.join(@root, "spin.toml"))
+        FileUtils.mkdir_p(@out)
+        @flags ||= flags
+        spinel(file, nil)
+      end
+
       private
 
       # The flags of spin for the project. A build that runs now owns the

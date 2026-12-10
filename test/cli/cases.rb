@@ -174,6 +174,9 @@ CLI_CASES = [
   { as: "xpin", args: ["build"], out: /\A\z/, status: 1, stderr: /\Axpin: no spin\.toml in / },
   { args: ["build"], out: /\A\z/, status: 1, stderr: /\Afluxpinel: no spin\.toml in / },
   { args: ["console"], out: /\A\z/, status: 1, stderr: /\Afluxpinel: no spin\.toml in / },
+  # profile and promote (test/jit.rb has their cases)
+  { as: "xpin", args: ["profile"], out: /\A\z/, status: 1, stderr: /\Axpin: no spin\.toml in / },
+  { as: "xpin", args: ["promote"], out: /\A\z/, status: 1, stderr: /\Axpin: no \.fluxpinel\/profile\.json: xpin profile makes it\n\z/ },
   { as: "xpin", args: ["./build", "a"], out: /\A\[:the_file_build, \["a"\]\]\n\z/ },
   { as: "xpin", args: ["--", "build"], out: /\A\[:the_file_build, \[\]\]\n\z/ },
   { as: "xpin", args: ["-e", "p ARGV", "build"], out: /\A\["build"\]\n\z/ },
