@@ -5,18 +5,18 @@ that spinel should fix, instead of fixing it in spinel. Add an entry
 each time a new workaround goes in, and remove the workaround when the
 fix reaches the pin (`SPINEL_COMMIT`).
 
-The pin is `320c1c4eb` (the branch `jit-kernel-iface` of ydah/spinel, on
+The pin is `fc3c57347` (the branch `jit-kernel-iface` of ydah/spinel, on
 `units-iface` `6216596e6`). Each reproducer below was run on it. `S` is
 the spinel checkout (`spinel/`).
 
 | ID | Title | Status |
 |---|---|---|
-| W1 | `case/in` with a String pattern on a Float or Symbol emits C that does not compile | open |
-| W2 | The init of a unit sets the runtime hooks of the process | fixed on the fork branch `units-runtime` in `f96f977a0`; the workaround stays until checked |
+| W1 | `case/in` with a String pattern on a Float or Symbol emits C that does not compile | fixed upstream in `0102de4496` (PR #14623); the workaround stays until the pin has that commit |
+| W2 | The init of a unit sets the runtime hooks of the process | fixed on the fork branch `units-runtime` in `f96f977a0`; the workaround is gone |
 | W3 | An interface cannot start at class id 0 | open |
 | W4 | `--ext-class all` with `--use` reopens an imported class | open |
 | W5 | The root of the units cannot own an interface | open |
-| W6 | A break out of a block that native `loop` yields to ends the process | open, cause not isolated |
+| W6 | A break out of a block that the value of `loop` yields to ends the process | fixed on the fork branch `jit-kernel-iface` in `fc3c57347`; the workaround is gone |
 
 ## W1: `case/in` with a String pattern on a Float or Symbol emits C that does not compile
 
@@ -47,6 +47,10 @@ the spinel checkout (`spinel/`).
   should test the class of the subject before it compares, or leave out
   an arm whose pattern cannot match the static type of the subject (the
   pattern codegen of `src/codegen*.c`).
+- Status: fixed upstream in `0102de4496` (PR #14623, "A literal pattern
+  never matches a scalar subject of another kind"). The pin does not have
+  that commit yet, so the check of the unit stays; remove this entry when
+  the pin has it.
 
 ## W2: The init of a unit sets the runtime hooks of the process
 
@@ -143,23 +147,38 @@ the spinel checkout (`spinel/`).
   name (`sp`) as the unit of the interface, and check the root against it
   as an owner (`src/main.c`, the checks of the unit options).
 
-## W6: A break out of a block that native `loop` yields to ends the process
+## W6: A break out of a block that the value of `loop` yields to ends the process
 
-- Seen at: `9c5bbbc5e`, and still at the pin.
-- Symptom: a native variant of `def each; i = 0; loop { yield(i += 1) }; end`
-  gets a block of the interpreter. A `break` in that block ends the
-  process with SIGSEGV. The same with `while` passes.
-- Reproducer (Fluxpinel): `test/m3/lazy.rb` (the class `Count`) in the
-  JIT-forced run of `make test-jit`, with the check of a yield in a block
-  taken out of `Jit#scan`. A reproducer in spinel alone is not written
-  yet: the jump of the break comes from the interpreter
-  (`fx_extm_invoke_block` in `src/host.c`), through the block of the
-  native `loop`.
-- What this repository does: `Jit#scan` leaves out a method with a yield
+- Seen at: `9c5bbbc5e`, and still at `320c1c4eb`.
+- Symptom: `loop` as the value of an expression (the tail of a def, for
+  one) has a handler of `StopIteration`. A `break` to a scope outside the
+  loop that passes the handler (`sp_brk_throw` with `sp_unwind_resume`)
+  lands there as an exception with no class, and the handler raises it:
+  SIGSEGV. The statement form of `loop` passes the unwind on since
+  `e2b4dc8771`; the expression form (`src/codegen_call_kernel.c`) did
+  not. The handler is there only when the body can raise, so a body of
+  `yield` alone in spinel has none, but a variant of the JIT calls the
+  interpreter in the body.
+- Reproducer in spinel alone (`w6.rb`; CRuby prints `30`):
+
+  ```ruby
+  def ups(e)
+    loop { yield(e.next) }
+  end
+  p ups([1, 2, 3, 4].each) { |x| break x * 10 if x > 2 }
+  ```
+
+  `$S/spinel w6.rb -o w6 && ./w6` ends with SIGSEGV at `320c1c4eb`. The
+  master of matz/spinel (`ec913a5ee3`) emits the same handler, with no
+  check of the unwind (`src/codegen_call_kernel.c`).
+- What this repository did: `Jit#scan` left out a method with a yield
   inside a block of its body ("a yield in a block").
-- What spinel should do: not known yet. The likely place is the handler
-  of `StopIteration` that `loop` pushes, which a jump of `sp_brk_stack`
-  passes over.
+- What spinel should do: resume the unwind in that handler too
+  (`if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();`), as the
+  statement form does.
+- Status: fixed on the fork branch (`fc3c57347`, with
+  `test/loop_value_break_unwind.rb`). The check is gone from `Jit#scan`,
+  and `test/m3/jit_loop_break.rb` runs such breaks in the JIT-forced run.
 
 ## Fixed on fork branches
 
@@ -169,3 +188,6 @@ the spinel checkout (`spinel/`).
   `name:` and `?name:` (`tools/iface.rb`).
 - `f96f977a0` on `units-runtime` of ydah/spinel (in the pin): the init of a
   unit passes each runtime hook on by class id (W2).
+- `fc3c57347` on `jit-kernel-iface` of ydah/spinel: the expression form of
+  `loop` passes a break unwind through its handler of `StopIteration`
+  (W6).

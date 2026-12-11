@@ -345,9 +345,6 @@ module Fluxpinel
         when Prism::BlockNode
           inblock = true
         when Prism::YieldNode
-          # a break of the block of the call does not go through the
-          # native block (loop { yield })
-          return "a yield in a block" if inblock
           edits << [node, :yield]
         when Prism::ConstantReadNode
           return "it reads the constant #{node.name}" unless CONSTANTS.include?(node.name.to_s) || @kclasses.include?(node.name.to_s)

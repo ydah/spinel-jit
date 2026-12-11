@@ -25,9 +25,9 @@ the parts that are not, and the numbers.
 | M3 | layer 3 | done | the checks of M2, and the online checks of `test/jit.rb` |
 | - | the second half of layer 2 (the classes of the kernel) | done | the JIT-forced run of `make test-host` |
 
-The pin is the branch `jit-kernel-iface` of ydah/spinel (`320c1c4eb`):
-the units of spinel (`units-runtime`, `units-iface`) and one fix of
-`spinel iface` (docs/spinel-workarounds.md). A spinel with no units
+The pin is the branch `jit-kernel-iface` of ydah/spinel (`fc3c57347`):
+the units of spinel (`units-runtime`, `units-iface`) and two fixes of
+spinel: `spinel iface` and the handler of `loop` (docs/spinel-workarounds.md). A spinel with no units
 builds Fluxpinel as before, with layer 2 static only: the Makefile reads
 off `lib/libspinel_rt_mt_unithost.a` (`FX_UNITS`) and
 `bin/spinel-iface` (`FX_IFACE`), and `kit.conf` tells `xpin` (`units=`,
@@ -151,9 +151,9 @@ The body is rewritten where it needs the interpreter:
   `OFFSET` is the byte offset of the call in the file, which names the
   line of the frame (`fx_trace_node`).
 
-Left out: a call of the interpreter, or a yield, inside a block of the
-body (the frame of a block of C has no trace), and a call with a block
-on a value of the program.
+Left out: a call of the interpreter inside a block of the body (the
+frame of a block of C has no trace), and a call with a block on a value
+of the program. A yield inside a block stays (`loop { yield }`).
 
 ### Calls between variants, and a new def
 
@@ -195,7 +195,7 @@ profile gives, so the run is a test of spinel too. With units, the same
 methods go to a shared object in the cache of the host build of
 `test/kernel/app.rb`, and the tests run again on it.
 
-On the pin, the unit has 353 variants of 339 methods of the tests (61
+On the pin, the unit has 358 variants of 344 methods of the tests (61
 of 56 before the variants took self). `build/jit/jit.txt` lists each
 method that is left out, with the reason.
 
@@ -286,8 +286,8 @@ the cache.
 ## What the JIT does not do
 
 - A method with optional, rest, keyword or block parameters.
-- A call of the interpreter inside a block of the body, or a yield
-  there: the method walks.
+- A call of the interpreter inside a block of the body: the method
+  walks.
 - A variant does not push a frame when it calls no method of the
   interpreter, so an exception that the runtime raises in it (a
   `ZeroDivisionError`) has no line of the def in its backtrace.
