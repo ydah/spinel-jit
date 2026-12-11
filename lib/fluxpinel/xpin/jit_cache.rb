@@ -110,6 +110,10 @@ module Fluxpinel
         File.chmod(0o755, so)
         File.rename(so, File.join(dir, File.basename(so)))
         old.each { |f| File.delete(f) }
+        # macOS checks a new shared object at its first dlopen (seconds):
+        # the binary loads the unit once here, so a run of the program
+        # does not pay the check
+        Open3.capture3({ "FLUXPINEL_JIT" => nil }, @binary, "-e", "")
         say "jit: #{rows} native variants in #{File.join(dir, File.basename(so))} " \
             "(#{jit.left_out.size} methods left out: #{Build::OUT}/jit/left_out.txt)"
       end
