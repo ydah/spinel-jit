@@ -163,7 +163,7 @@ module Fluxpinel
         say "built #{OUT}/fluxpinel in #{seconds(took)}"
         if settings.shared_jit?
           cache = JitCache.new(@prog, @kit, @root)
-          cache.kernel_iface(source, File.join(@work, "kernel.c")) if @kit.iface?
+          cache.kernel_iface(source, File.join(@work, "kernel.c")) if @kit.iface? && aot
           cache.compile(JitCache.min) if JitCache.profile?(@root)
         end
       end

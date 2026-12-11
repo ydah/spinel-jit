@@ -338,3 +338,35 @@ of 3 to 5 runs.
   and `instance_eval`, so no method of them goes in. The design
   document expects this: a block for each row is a later step.
 - The build of the fib project takes 10 s; the unit adds about a second.
+
+### Layers 2 and 3
+
+spinel `320c1c4eb` (the pin), the same machine, with other builds
+running (a load of 30 to 100 on 12 cores), so these are coarse. The
+median of 3 runs; "first" is the first run after a compile.
+
+| Program | `FLUXPINEL_JIT=off` | the unit of the cache, first | the unit of the cache, again | CRuby 4.0.10 |
+|---|---|---|---|---|
+| `fib(32)` (`bench/fib.rb`, `jit = "offline"`) | 1.57 s | 2.35 s | 0.18 s | 0.35 s |
+| `bench/render.rb 1 400` | 0.52 s | - | 0.05 s | 0.11 s (`--yjit` 0.08 s) |
+| `bench/render.rb 4 400` | 0.47 s | - | 0.05 s | 0.11 s (`--yjit` 0.08 s) |
+| logq `errors.rb`, 1M lines | 1.30 s | 6.34 s | 1.55 s | 2.16 s |
+| logq `per_row_block.rb`, 1M lines | 2.42 s | 3.02 s | 3.02 s | 2.16 s |
+
+- Start: `fluxpinel -e ''` takes 0.02 to 0.05 s with and without a unit
+  in the cache. The binary is 4.7 MB (4.66 MB with no units).
+- The first run after a compile pays the first `dlopen` of the file,
+  which macOS checks: up to a second on a quiet machine, more under
+  load. Each later run maps the same file.
+- `bench/render.rb`: four threads that walk `page` take turns on the
+  walker lock, so four threads are no faster than one. With the unit,
+  `page`, `row` and `cell` are variants that call each other in C, and
+  the run is shorter than the start of a thread, so the count of threads
+  does not show.
+- logq: 2 methods of `dsl.rb` go in, and run once each; the others take
+  optional parameters, a block on a value of the program, or a method of
+  the kernel that its interface does not have (`jit.txt`). The block of
+  `per_row_block.rb` is not a def, so it walks. Thus logq is no faster.
+- Layer 3 (`bench/fib_loop.rb`, `jit = "online"`): a round of `fib(25)`
+  takes 50 to 250 ms while it walks. After 20 to 36 rounds the child has
+  compiled the unit, and a round takes 1.3 to 2.5 ms.
