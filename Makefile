@@ -279,6 +279,9 @@ FX_EXT_KW := $(if $(shell grep -l sp_ext_send_kw $(SPINEL)/src/codegen.c 2>/dev/
 # them; the kernel of a host build is the root of the units. Read off the
 # archive, which make deps builds (make -C spinel runtime-unithost).
 FX_UNITS := $(if $(filter 1,$(THREADS)),$(if $(wildcard $(SPINEL)/lib/libspinel_rt_mt_unithost.a),-DFX_UNITS))
+# A spinel with interfaces of units (spinel iface): a unit of the JIT can
+# call the classes of the kernel (lib/fluxpinel/xpin/kernel_iface.rb).
+FX_IFACE := $(if $(FX_UNITS),$(wildcard $(SPINEL)/bin/spinel-iface))
 HOST_CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(HOST_INT_OVERFLOW)
 # macOS: crypt(3) is in libSystem, with no libcrypt to name, and Homebrew
 # keeps libffi and OpenSSL out of the default paths (keg-only). Their
@@ -372,6 +375,7 @@ $(BUILD)/kit.conf: FORCE
 	   printf 'lib=%s\n' '$(KIT_LIB)'; \
 	   printf 'overflow=%s\n' '$(KIT_OVERFLOW)'; \
 	   printf 'units=%s\n' '$(if $(FX_UNITS),1,0)'; \
+	   printf 'iface=%s\n' '$(if $(FX_IFACE),1,0)'; \
 	   printf 'cpath=%s\n' '$(KIT_CPATH)'; \
 	   printf 'library_path=%s\n' '$(KIT_LIBRARY_PATH)'; } > $@.tmp
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
@@ -692,6 +696,22 @@ HOST_REQUIRES = --require kernel/fluxpinel_cruby.rb --require $(KERNEL)
 test-host: $(HOST)/fluxpinel
 	ruby test/run.rb $(HOST_REQUIRES) $(HOST)/fluxpinel $(TEST_DIRS) test/host
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(HOST_REQUIRES) $(HOST)/fluxpinel $(TEST_DIRS) test/host
+ifneq ($(FX_IFACE),)
+	# the JIT-forced run on the host build: a unit of the methods of the
+	# tests uses the interface of the kernel, so a variant takes an object
+	# of a class of the kernel and calls its methods in C
+	rm -rf $(HOST)/jit
+	mkdir -p $(HOST)/jit/prof $(HOST)/jit/so
+	FLUXPINEL_PROFILE=$(CURDIR)/$(HOST)/jit/prof/%p.json ruby test/run.rb $(HOST_REQUIRES) $(HOST)/fluxpinel \
+	  $(TEST_DIRS) test/host > $(HOST)/jit/profile_run.txt
+	info="$$(FLUXPINEL_JIT_INFO=1 FLUXPINEL_JIT_CACHE=$(CURDIR)/$(HOST)/jit/cache $(HOST)/fluxpinel -e '')" && \
+	  dir=$$(echo "$$info" | cut -f3) && base=$$(( ($$(echo "$$info" | cut -f2) / 64 + 1) * 64 )) && \
+	  mkdir -p $$dir && chmod 700 $$dir && \
+	  $(RUBY) tools/jit_gen.rb --so $$dir/fxjit$$base.so $$base --iface $(KERNEL) $(HOST)/kernel.c \
+	    $(HOST)/jit/so/jit.rb $(SPINEL)/spinel kernel 1 $(HOST)/jit/prof/*.json
+	FLUXPINEL_JIT=force FLUXPINEL_JIT_CACHE=$(CURDIR)/$(HOST)/jit/cache ruby test/run.rb $(HOST_REQUIRES) \
+	  $(HOST)/fluxpinel $(TEST_DIRS) test/host
+endif
 	# a kernel with no entry
 	$(MAKE) host HOST=$(BUILD)/host_bare KERNEL=test/kernel/bare.rb
 	ruby test/run.rb --require kernel/fluxpinel_cruby.rb --require test/kernel/bare.rb \

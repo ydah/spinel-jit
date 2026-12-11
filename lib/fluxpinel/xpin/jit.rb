@@ -38,7 +38,9 @@
 # - each argument is an Integer, a Float, a String, a Symbol, true, false,
 #   an Array or a Hash: the interpreter makes each Array an
 #   Array[untyped] and each Hash a Hash[untyped, untyped], and the variant
-#   gets the same object
+#   gets the same object; or an object of a class of the kernel, when the
+#   unit uses the interface of the kernel (KernelIface): a call of a method
+#   of that interface on it, or on the class, is a call of the kernel
 #
 # spinel has the last word: a method that it refuses is left out (check).
 
@@ -47,6 +49,7 @@ require "open3"
 require "fileutils"
 require "shellwords"
 require "set"
+require_relative "kernel_iface"
 
 module Fluxpinel
   module Xpin
@@ -112,7 +115,10 @@ module Fluxpinel
       # --int-overflow of the build; cc and cflags compile the C of
       # spinel, as the build does (the C compiler finds what spinel
       # writes wrong)
-      def initialize(spinel:, kernel:, overflow:, work:, cc:, cflags:)
+      # iface is the interface of the classes of the kernel (KernelIface),
+      # or nil
+      def initialize(spinel:, kernel:, overflow:, work:, cc:, cflags:, iface: nil)
+        @iface = iface
         @spinel = spinel
         @cc = cc
         @cflags = cflags
@@ -127,6 +133,10 @@ module Fluxpinel
       def unit(methods, min:, base: 0)
         @parsed = {}
         @base = base
+        # a unit of its own: the kernel of a static build has no interface
+        @iface = nil unless base.positive?
+        @kmethods = @iface ? KernelIface.read(@iface) : {}
+        @kclasses = @kmethods.keys.map { |k| k[/\A[^#.]+/] }.uniq.to_set
         # ponytail: a method of the program on a builtin class that the
         # profile never saw is not here; a variant that calls it fails
         @program = methods.filter_map { |m| m["name"] if BUILTIN.include?(m["owner"]) }.to_set
@@ -156,7 +166,7 @@ module Fluxpinel
         c = File.join(@work, "#{name}.c")
         File.write(rb, text)
         out, st = Open3.capture2e(@spinel, rb, "-c", "-o", c, "--force", "--int-overflow", @overflow,
-                                  "--unit", name, "--unit-base", @base.to_s, "--ext-class", "all")
+                                  "--unit", name, "--unit-base", @base.to_s, *uses)
         return "spinel: #{why_of(out)}" unless st.success?
         o = File.join(@work, "#{name}.o")
         out, st = Open3.capture2e("#{@cc} #{@cflags} -w -fPIC -c #{c.shellescape} -o #{o.shellescape} && " \
@@ -193,7 +203,8 @@ module Fluxpinel
         body = d.body
         return leave(m, "an empty body") unless body
         return leave(m, "a rescue of the def") if body.is_a?(Prism::BeginNode) && body.begin_keyword_loc.nil?
-        rows = m["rows"].select { |r| r["args"].all? { |k| ARG_KINDS.include?(k) } }.first(VARIANTS)
+        rows = m["rows"].select { |r| r["args"].all? { |k| ARG_KINDS.include?(k) || @kclasses.include?(k) } }
+                        .first(VARIANTS)
         return leave(m, "no row of Integer, Float, String, Symbol, bool, Array or Hash arguments") if rows.empty?
         c = Cand.new(m, d, src, rows, [], 0, nil, false, locals_of(d, rows))
         why = scan(body, c)
@@ -250,7 +261,11 @@ module Fluxpinel
           # a variant of the unit that the call runs: the type of its row
           if by && (n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode)) && (d = callee_of(by, c, n))
             ret = d.rows[0]["ret"]
-            return KINDS.include?(ret) ? :scalar : ARG_KINDS.include?(ret) ? :container : nil
+            return kind_klass(ret)
+          end
+          # a method of a class of the kernel
+          if (k = kernel_call(n, c, by))
+            return kind_klass(k[1])
           end
           r = n.receiver && klass(n.receiver, c, by)
           name = n.name.to_s
@@ -271,7 +286,8 @@ module Fluxpinel
         init = params.each_with_index.to_h do |p, i|
           ks = rows.map { |r| r["args"][i] }
           [p, if ks.all? { |k| KINDS.include?(k) } then :scalar
-              elsif ks.all? { |k| !KINDS.include?(k) } then :container
+              elsif ks.all? { |k| ARG_KINDS.include?(k) && !KINDS.include?(k) } then :container
+              elsif ks.uniq.size == 1 && @kclasses.include?(ks[0]) then ks[0]
               end]
         end
         writes = Hash.new { |h, k| h[k] = [] }
@@ -334,8 +350,9 @@ module Fluxpinel
           return "a yield in a block" if inblock
           edits << [node, :yield]
         when Prism::ConstantReadNode
-          return "it reads the constant #{node.name}" unless CONSTANTS.include?(node.name.to_s)
+          return "it reads the constant #{node.name}" unless CONSTANTS.include?(node.name.to_s) || @kclasses.include?(node.name.to_s)
         when Prism::ConstantPathNode
+          return nil if @kclasses.include?(node.slice.delete_prefix("::"))
           return "it reads the constant #{node.slice}" unless node.parent.nil? || CONSTANTS.include?(node.slice.split("::").first)
         when Prism::EmbeddedStatementsNode
           return "an interpolation of a value of the program" unless node.statements.nil? || klass(node.statements, c)
@@ -356,8 +373,11 @@ module Fluxpinel
           args = node.arguments&.arguments || []
           return "a splat or keyword argument" if args.any? { |a| a.is_a?(Prism::SplatNode) || a.is_a?(Prism::KeywordHashNode) }
           recv = node.receiver
-          if recv.nil? || recv.is_a?(Prism::SelfNode) ||
-             recv.is_a?(Prism::ConstantReadNode) && !CONSTANTS.include?(recv.name.to_s)
+          if (recv.is_a?(Prism::ConstantReadNode) || recv.is_a?(Prism::ConstantPathNode)) &&
+             @kclasses.include?(recv.slice.delete_prefix("::"))
+            return "a call of #{recv.slice}.#{name} that the interface of the kernel does not have" unless kernel_call(node, c)
+          elsif recv.nil? || recv.is_a?(Prism::SelfNode) ||
+                recv.is_a?(Prism::ConstantReadNode) && !CONSTANTS.include?(recv.name.to_s)
             unless recv.nil? && (FUNCTIONS.include?(name) || name == "block_given?")
               return "a call of #{name} with a block" if node.block
               return "a call of #{name} in a block" if inblock
@@ -395,7 +415,31 @@ module Fluxpinel
         r = klass(n.receiver, c, by)
         name = n.name.to_s
         return false if !r || @program.include?(name) || !native_args?(n, c, by)
+        return !kernel_call(n, c, by).nil? if r.is_a?(String)
         r == :scalar ? SCALAR.include?(name) : CONTAINER.include?(name)
+      end
+
+      # the klass of a value of the RBS type t
+      def kind_klass(t)
+        return :scalar if KINDS.include?(t)
+        return :container if t.start_with?("Array[", "Hash[")
+        t if @kclasses.include?(t)
+      end
+
+      # [argc, ret] of the method of the interface of the kernel that the
+      # call n runs: on an object of a class of the kernel, or on the class
+      def kernel_call(n, c, by = nil)
+        # the thunk of the table of the kernel passes no block
+        return nil if @kmethods.empty? || !n.receiver || n.block
+        argc = (n.arguments&.arguments || []).size
+        key =
+          if n.receiver.is_a?(Prism::ConstantReadNode) || n.receiver.is_a?(Prism::ConstantPathNode)
+            "#{n.receiver.slice.delete_prefix('::')}.#{n.name}"
+          elsif (r = klass(n.receiver, c, by)).is_a?(String)
+            "#{r}##{n.name}"
+          end
+        m = key && @kmethods[key]
+        m && m[0] == argc && native_args?(n, c, by) ? m : nil
       end
 
       # The callee of each call of a const (Const.m) in the unit: a method
@@ -480,7 +524,7 @@ module Fluxpinel
           body = text(c, c.def.body.location.start_offset, c.def.body.location.end_offset, by)
           params = ["__self", *(c.def.parameters ? c.def.parameters.requireds.map { |p| p.name.to_s } : [])]
           c.rows.each_with_index do |r, i|
-            ret = ARG_KINDS.include?(r["ret"]) ? r["ret"] : "untyped"
+            ret = ARG_KINDS.include?(r["ret"]) || @kclasses.include?(r["ret"]) ? r["ret"] : "untyped"
             first = out.count("\n") + 1
             out << "  # #{File.basename(c.m['file'])}:#{c.m['line']} #{c.m['name']}\n"
             out << "  #: (#{['untyped', *r['args']].join(', ')}) -> #{ret}\n"
@@ -581,15 +625,21 @@ module Fluxpinel
         all
       end
 
+      # a unit with the interface of the kernel: only FxJit has a table, as
+      # spinel adds no method to a class of another unit
+      def uses
+        @iface ? ["--use", @iface, "--ext-class", "FxJit"] : ["--ext-class", "all"]
+      end
+
       def why_of(out)
         out.lines.map(&:strip).reject(&:empty?).first.to_s[0, 200]
       end
 
       def spinel(file)
         c = File.join(@work, "jit_check.c")
-        mode = @base.positive? ? ["--unit", "fxjit#{@base}", "--unit-base", @base.to_s] : ["--ext-init", "fx_kernel_init"]
-        out, st = Open3.capture2e(@spinel, file, "-c", "-o", c, "--force",
-                                  "--int-overflow", @overflow, *mode, "--ext-class", "all")
+        mode = @base.positive? ? ["--unit", "fxjit#{@base}", "--unit-base", @base.to_s, *uses]
+                               : ["--ext-init", "fx_kernel_init", "--ext-class", "all"]
+        out, st = Open3.capture2e(@spinel, file, "-c", "-o", c, "--force", "--int-overflow", @overflow, *mode)
         return [out, false] unless st.success?
         out, st = Open3.capture2e("#{@cc} #{@cflags} -fsyntax-only -w #{c.shellescape}")
         [out.lines.grep(/error:/).join, st.success?]

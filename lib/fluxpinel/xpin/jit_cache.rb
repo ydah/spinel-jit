@@ -26,6 +26,13 @@ module Fluxpinel
     class JitCache
       MIN = 1000
       RUNS = ".fluxpinel/runs"
+      # the interface of the kernel in the directory of a binary (kernel_iface)
+      IFACE = "kernel.iface"
+
+      def self.iface_of(dir)
+        f = File.join(dir, IFACE)
+        File.file?(f) ? f : nil
+      end
 
       def self.min
         ENV["FLUXPINEL_JIT"] == "force" ? 1 : MIN
@@ -89,7 +96,7 @@ module Fluxpinel
         FileUtils.mkdir_p(@work)
         jit = Jit.new(spinel: @kit.spinel, kernel: @kit.kernel, overflow: @kit.overflow, work: @work,
                       cc: [*(@kit.cpath.empty? ? [] : ["CPATH=#{@kit.cpath.shellescape}"]), @kit.cc].join(" "),
-                      cflags: @kit.cflags)
+                      cflags: @kit.cflags, iface: JitCache.iface_of(dir))
         text, rows = jit.unit(methods, min: min, base: base)
         File.write(File.join(@work, "left_out.txt"),
                    jit.left_out.map { |m, why| "#{m['file']}:#{m['line']} #{m['name']}: #{why}\n" }.join)
@@ -105,6 +112,22 @@ module Fluxpinel
         old.each { |f| File.delete(f) }
         say "jit: #{rows} native variants in #{File.join(dir, File.basename(so))} " \
             "(#{jit.left_out.size} methods left out: #{Build::OUT}/jit/left_out.txt)"
+      end
+
+      # Writes the interface of the classes of the kernel of the binary
+      # (KernelIface) to its directory of the cache, where each compile of
+      # a unit reads it. rb is the file of the kernel, c its C.
+      def kernel_iface(rb, c)
+        dir, = info
+        FileUtils.mkdir_p(dir)
+        File.chmod(0o700, dir)
+        got = KernelIface.write(spinel: @kit.spinel, rb: rb, c: c, dir: @work)
+        if File.file?(got)
+          FileUtils.cp(got, File.join(dir, IFACE))
+        else
+          FileUtils.rm_f(File.join(dir, IFACE))
+          say "jit: the units call no class of the kernel: #{got}"
+        end
       end
 
       def clear

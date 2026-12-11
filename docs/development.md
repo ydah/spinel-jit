@@ -10,6 +10,12 @@ This repository builds against a pinned spinel. `SPINEL_COMMIT` names
 the commit; `make` stops when the checkout of `SPINEL` is at another
 commit (`SPINEL_PIN=0` turns the check off).
 
+- The pin is a commit of the fork ydah/spinel (`SPINEL_URL`): the branch
+  `jit-kernel-iface`, with the units of spinel that layers 2 and 3 of the
+  JIT need. A spinel with no units (the master of matz/spinel,
+  `SPINEL_UPSTREAM_URL`) builds too, with layer 2 static only: the
+  Makefile reads the archive of the unit host and `bin/spinel-iface` off
+  the checkout.
 - `make deps` fetches the pinned commit into `spinel/` and builds it.
   Git does not track `spinel/`. A git worktree of a spinel clone at that
   commit works too.

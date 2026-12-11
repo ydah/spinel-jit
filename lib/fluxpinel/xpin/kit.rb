@@ -45,6 +45,12 @@ module Fluxpinel
         @values["units"] == "1"
       end
 
+      # spinel writes interfaces of units (spinel iface): a unit of the JIT
+      # can call the classes of the kernel
+      def iface?
+        @values["iface"] == "1"
+      end
+
       # What a binary of a project records, so that `xpin run` sees a
       # Fluxpinel that is not the one of the build: the version of
       # Fluxpinel and the revision of spinel (kit.conf), and the time of

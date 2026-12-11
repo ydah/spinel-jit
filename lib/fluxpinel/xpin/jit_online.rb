@@ -21,6 +21,7 @@ require_relative "kit"
 require_relative "run"
 require_relative "profile"
 require_relative "jit"
+require_relative "jit_cache"
 
 conf, profile, min, base, dir = ARGV
 abort "usage: jit_online.rb KIT_CONF PROFILE MIN BASE DIR" unless dir
@@ -31,7 +32,7 @@ FileUtils.mkdir_p(work)
 begin
   jit = Fluxpinel::Xpin::Jit.new(spinel: kit.spinel, kernel: kit.kernel, overflow: kit.overflow, work: work,
                                  cc: [*(kit.cpath.empty? ? [] : ["CPATH=#{kit.cpath.shellescape}"]), kit.cc].join(" "),
-                                 cflags: kit.cflags)
+                                 cflags: kit.cflags, iface: Fluxpinel::Xpin::JitCache.iface_of(dir))
   text, = jit.unit(Fluxpinel::Xpin::Profile.read(profile)["methods"], min: Integer(min), base: Integer(base))
   exit 1 unless text
   so = File.join(work, "fxjit#{base}.so")

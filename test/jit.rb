@@ -130,6 +130,23 @@ Dir.mktmpdir do |tmp|
       check("a unit that others can write does not load", err.include?("jit: 0 calls ran a native variant (0 units)"), "#{out}#{err}")
       File.chmod(0o755, sos[0])
     end
+    # the classes of the kernel (aot) in a unit, with the interface of the kernel
+    if File.read(File.join(bin, "kit.conf")).include?("\niface=1\n")
+      kobj = File.join(tmp, "kobj")
+      kenv = { "FLUXPINEL_JIT_CACHE" => File.join(tmp, "kcache"), "FLUXPINEL_JIT" => "force" }
+      FileUtils.cp_r(File.join(HERE, "kobj"), kobj)
+      # the profile of the binary: the kind of the argument is the class of the kernel
+      Open3.capture3(kenv, XPIN, "build", chdir: kobj)
+      Open3.capture3(kenv, XPIN, "profile", "--", "10", chdir: kobj)
+      out, err, st = Open3.capture3(kenv, XPIN, "jit", "compile", "--min", "1", chdir: kobj)
+      unit = Dir.glob(File.join(kobj, "build/xpin/jit/fxjit*.rb")).map { |f| File.read(f) }.join
+      check("a unit calls a class of the kernel in C", st.success? && err.include?("jit: 1 native variants") &&
+            unit.include?("a.add(i)") && unit.include?("(untyped, Acc, Integer)"), "#{out}#{err}#{unit}")
+      out, err, st = Open3.capture3(kenv, File.join(kobj, "build/xpin/fluxpinel"),
+                                    "bin/main.rb", "100", chdir: kobj)
+      check("the variant takes an object of the kernel", st.success? && out == "4950\n" &&
+            err.include?("jit: 1 calls ran a native variant (1 units)"), "#{out}#{err}")
+    end
     out, err, st = Open3.capture3(env, XPIN, "jit", "compile", "--min", "100000", chdir: off)
     check("xpin jit compile with no hot method", st.success? && err.include?("jit: no method of the profile goes in") &&
           Dir.glob(File.join(cache, "*", "fxjit*.so")).size == 1, "#{out}#{err}")

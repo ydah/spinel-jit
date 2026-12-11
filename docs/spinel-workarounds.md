@@ -57,13 +57,13 @@ the spinel checkout (`spinel/`).
 - Reproducer: `make test-jit` at `9c5bbbc5e` with the save and restore
   below taken out: six tests of `test/m3` fail in the run on the shared
   object (`Module` against `Class`).
-- What this repository does: `fx_jit_load_so` in `src/jit.c` saves the
-  hooks of `FX_JIT_HOOKS` before the init of a unit and restores them
+- What this repository did: `fx_jit_load_so` in `src/jit.c` saved the
+  hooks of `FX_JIT_HOOKS` before the init of a unit and restored them
   after it.
 - What spinel should do: pass each hook on by class id (done in
   `f96f977a0`, "Pass every hook of a unit on by class id").
-- Status: fixed on the fork branch. The save and restore stay until a
-  run of `make test-jit` without them passes on the pin.
+- Status: fixed on the fork branch, and the save and restore are gone:
+  `make test-jit` and `make test-host` pass without them on `320c1c4eb`.
 
 ## W3: An interface cannot start at class id 0
 
@@ -167,3 +167,5 @@ the spinel checkout (`spinel/`).
   namespaced class as a parameter type (`(A::B) -> C`) for a keyword
   parameter, as its check looked for any colon. The check now looks for
   `name:` and `?name:` (`tools/iface.rb`).
+- `f96f977a0` on `units-runtime` of ydah/spinel (in the pin): the init of a
+  unit passes each runtime hook on by class id (W2).

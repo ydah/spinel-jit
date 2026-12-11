@@ -429,6 +429,10 @@ static __attribute__((unused)) void fx_jit_attach_defined(int u) {
 #endif
 
 #if defined(FX_KERNEL) && defined(FX_UNITS)
+/* The table of the kernel by the name that a unit of the JIT calls when it
+   uses the interface of the kernel (lib/fluxpinel/xpin/kernel_iface.rb). */
+const sp_ext_method *fxkernel_ext_methods(int cls_id) { return sp_ext_methods(cls_id); }
+
 /* The directory of the shared objects of this binary in the cache of the
    JIT: FLUXPINEL_JIT_CACHE, or $XDG_CACHE_HOME/fluxpinel/jit, or
    ~/.cache/fluxpinel/jit, and then the id of the kernel of the binary. */
@@ -490,18 +494,7 @@ static int fx_jit_load_so(const char *path) {
   snprintf(name, sizeof name, "fxjit%d_class_to_s", base);
   const char *(*to_s)(sp_Class) = (const char *(*)(sp_Class))dlsym(h, name);
   if (!init || !methods || !send || !send_block || !to_s) return -1;
-  /* The init of a unit sets the hooks of the runtime to its own, and
-     passes on by class id only some of them (lib/sp_unit.c of spinel).
-     The unit of the JIT has the module FxJit and no class that the
-     program sees: the hooks of the kernel stay. */
-#define FX_JIT_HOOKS(X) X(sp_class_cmp_fn) X(sp_class_is_module_fn) X(sp_class_kind_of_name_fn) \
-  X(sp_class_le_id_fn) X(sp_json_sym_intern_fn) X(sp_stack_overflow_raise_fn) X(sp_sym_intern_n_fn) \
-  X(sp_sym_name_fn) X(sp_user_exc_modules_fn)
-#define FX_JIT_SAVE(h) __typeof__(h) saved_##h = h;
-#define FX_JIT_RESTORE(h) h = saved_##h;
-  FX_JIT_HOOKS(FX_JIT_SAVE)
   init();
-  FX_JIT_HOOKS(FX_JIT_RESTORE)
   int cls = -1;
   for (int i = base; i < base + 64 && cls < 0; i++)
     if (!strcmp(to_s((sp_Class){ i, NULL }), "FxJit")) cls = i;

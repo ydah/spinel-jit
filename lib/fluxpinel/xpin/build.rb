@@ -111,14 +111,15 @@ module Fluxpinel
         jit = settings.jit == "static" ? jit_unit(settings, source) : nil
         if settings.shared_jit?
           raise Failure, "#{settings.path}: jit = \"#{settings.jit}\" needs a spinel with units (spinel --unit)" unless @kit.units?
-          # the kernel is the root of the units of the cache: the file of
-          # aot, or one that only requires the functions of Fluxpinel
-          unless source
-            source = File.join(@work, "root.rb")
-            FileUtils.mkdir_p(@work)
-            File.write(source, "require_relative #{Jit.relative(File.join(@kit.kernel, 'fluxpinel'), @work).inspect}\n")
-          end
-          jit = source
+          # the kernel is the root of the units of the cache: the functions
+          # of Fluxpinel first, at class id 0 as the interface of the kernel
+          # needs (KernelIface), then the file of aot
+          root = File.join(@work, "root.rb")
+          FileUtils.mkdir_p(@work)
+          File.write(root, [File.join(@kit.kernel, "fluxpinel"), *source].map do |f|
+            "require_relative #{Jit.relative(f, @work).inspect}\n"
+          end.join)
+          source = jit = root
         end
         if aot.nil? && jit.nil? && flags.links.empty?
           raise Failure, "#{settings.path}: [fluxpinel] has no aot and no package has C code, " \
@@ -160,7 +161,11 @@ module Fluxpinel
                                sources: [File.realpath(settings.path), *sources.reject { |f| f.start_with?(@out + "/") },
                                          *rbs_files(settings), *(settings.jit == "static" && jit ? [File.join(@root, Profile::FILE)] : [])]))
         say "built #{OUT}/fluxpinel in #{seconds(took)}"
-        JitCache.new(@prog, @kit, @root).compile(JitCache.min) if settings.shared_jit? && JitCache.profile?(@root)
+        if settings.shared_jit?
+          cache = JitCache.new(@prog, @kit, @root)
+          cache.kernel_iface(source, File.join(@work, "kernel.c")) if @kit.iface?
+          cache.compile(JitCache.min) if JitCache.profile?(@root)
+        end
       end
 
       def now
