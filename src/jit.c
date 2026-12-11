@@ -10,6 +10,8 @@
 #include "fluxpinel.h"
 
 static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name);   /* object.c */
+static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name);              /* object.c */
+static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v);
 static __attribute__((noreturn)) void fx_no_method_args(sp_RbVal self, const char *name, int argc, sp_RbVal *argv,
                                                         int why);
 
@@ -21,7 +23,8 @@ enum {
   FX_T_ARY_INT, FX_T_ARY_FLT, FX_T_ARY_STR, FX_T_ARY_SYM, FX_T_ARY_PTR, FX_T_ARY_POLY,
   FX_T_HASH_STR_INT, FX_T_HASH_STR_STR, FX_T_HASH_INT_STR, FX_T_HASH_STR_POLY, FX_T_HASH_SYM_POLY,
   FX_T_HASH_POLY_POLY, FX_T_HASH_INT_INT, FX_T_RANGE, FX_T_PROC, FX_T_CLASS, FX_T_KERNEL_OBJ, FX_T_OBJ,
-  FX_T_COUNT
+  FX_T_COUNT,
+  FX_T_KCLS   /* and up: an object of the class of the kernel with the id k - FX_T_KCLS */
 };
 
 /* The name of each kind in the JSON. A name with no parenthesis is also
@@ -66,8 +69,14 @@ static int fx_jit_type(sp_RbVal v) {
   default: break;
   }
   if (v.cls_id >= FX_CLS_BASE) return FX_T_OBJ;
-  if (fx_kernel_cls(v.cls_id)) return FX_T_KERNEL_OBJ;
+  if (fx_kernel_cls(v.cls_id))
+    return v.cls_id < 256 - FX_T_KCLS && fx_kernel_hooks.obj_cls_name ? FX_T_KCLS + (int)v.cls_id : FX_T_KERNEL_OBJ;
   return FX_T_OTHER;
+}
+
+/* The name of a kind: a class of the kernel has its own. */
+static const char *fx_kind_name(int k) {
+  return k >= FX_T_KCLS ? fx_kernel_hooks.obj_cls_name(k - FX_T_KCLS) : fx_type_names[k];
 }
 
 /* The key of a combination: the kinds of the arguments in order. Two
@@ -202,11 +211,11 @@ static int fx_prof_write(const char *path) {
       fputs(j ? ",{\"args\":[" : "{\"args\":[", f);
       for (int k = 0; k < r->argc; k++) {
         if (k) fputc(',', f);
-        fx_json_str(f, fx_type_names[r->key[k]]);
+        fx_json_str(f, fx_kind_name(r->key[k]));
       }
       fputs("],\"ret\":", f);
       if (r->ret == FX_T_COUNT) fputs("null", f);
-      else fx_json_str(f, fx_type_names[r->ret]);
+      else fx_json_str(f, fx_kind_name(r->ret));
       fprintf(f, ",\"count\":%llu}", (unsigned long long)r->count);
     }
     fputs("]}", f);
@@ -224,11 +233,17 @@ static int fx_prof_write(const char *path) {
    host loads at start (FX_UNITS). FxJit.jit_table tells its variants:
    one line for each,
 
-     file TAB line TAB name TAB owner TAB singleton TAB variant TAB kinds TAB deps TAB hash
+     file TAB line TAB name TAB owner TAB singleton TAB variant TAB kinds TAB deps TAB hash TAB block TAB frame
 
    kinds are the kinds of the arguments (fx_type_names), deps are the
    rows of the variants that the body calls, by their index in the unit,
-   and hash is the FNV-1a of the text of the def (0: any text). A def of
+   hash is the FNV-1a of the text of the def (0: any text), and block is
+   1 for a variant that yields. A variant takes self first, then the
+   arguments of the def: a call of a method that is not in the unit, a
+   call on an object of the program, and an ivar go back to the walker
+   (fx_api_jit_self, fx_api_jit_send, fx_api_jit_ivar). frame is 1 for a
+   variant that calls the walker so: it runs in a frame of its method, and
+   each call names its place in the source for the backtrace. A def of
    the program at that file and line, with that text, gets the variants
    (fx_jit_attach). A call with those kinds runs the variant with no
    walker lock; any other call walks the def. A new def of the name, or
@@ -266,12 +281,16 @@ typedef struct {
   const char *owner;
   int sdef;
   sp_ext_thunk fn;            /* the thunk of the variant, or NULL: no def gets the row */
+  const char *variant;        /* its name in FxJit */
+  int block;                  /* it yields: a call with a block goes through send_block */
+  int frame;                  /* it calls the walker: it runs in a frame of its method */
   int unit;                   /* the index of its unit in fx_jit_units */
   int argc;
   uint8_t key[FX_PROF_ARGS];
   uint64_t hash;
   int *deps, ndeps;           /* by the index in fx_jit_rows */
   int attached;               /* a def of the program has the row */
+  const FxMethod *method;     /* that def */
   int dead;                   /* a def took the row back */
 } FxJitRow;
 
@@ -279,6 +298,7 @@ typedef struct {
   int base;                   /* the class id base of the unit; 0 for the kernel */
   int first, n;               /* its rows in fx_jit_rows */
   sp_RbVal mod;               /* the module FxJit of the unit; a GC root */
+  fx_send_block_fn send_block;   /* the entry of a call with a block */
 } FxJitUnit;
 
 struct FxJitSet {
@@ -303,6 +323,11 @@ static void fx_jit_report(void) {
 static int fx_type_of_name(const char *s, size_t n) {
   for (int t = 0; t < FX_T_COUNT; t++)
     if (strlen(fx_type_names[t]) == n && !memcmp(fx_type_names[t], s, n)) return t;
+  for (int id = 0; fx_kernel_hooks.obj_cls_name && id < 256 - FX_T_KCLS && fx_kernel_cls(id); id++) {
+    const char *c = fx_kernel_hooks.obj_cls_name(id);
+    if (!c || !*c) break;
+    if (strlen(c) == n && !memcmp(c, s, n)) return FX_T_KCLS + id;
+  }
   return FX_T_OTHER;
 }
 
@@ -353,7 +378,7 @@ static void fx_jit_table(int u, fx_ext_send_fn send, fx_ext_methods_fn methods, 
     r->name = sp_sym_intern(fx_jit_field(&q, '\t'));
     r->owner = fx_jit_field(&q, '\t');
     r->sdef = atoi(fx_jit_field(&q, '\t'));
-    const char *variant = fx_jit_field(&q, '\t');
+    const char *variant = r->variant = fx_jit_field(&q, '\t');
     char *kinds = fx_jit_field(&q, '\t');
     while (*kinds && r->argc < FX_PROF_ARGS) {
       char *kd = fx_jit_field(&kinds, ',');
@@ -365,19 +390,22 @@ static void fx_jit_table(int u, fx_ext_send_fn send, fx_ext_methods_fn methods, 
       r->deps[r->ndeps++] = unit->first + atoi(fx_jit_field(&deps, ','));
     }
     r->hash = strtoull(fx_jit_field(&q, '\t'), NULL, 16);
+    r->block = atoi(fx_jit_field(&q, '\t'));
+    r->frame = atoi(fx_jit_field(&q, '\t'));
     /* a row with no thunk stays, with no def, so the index of each row
        is the one that the calls of the unit pass to jit_ok and jit_call */
-    r->fn = fx_jit_thunk(methods, cls_id, variant, r->argc);
+    r->fn = fx_jit_thunk(methods, cls_id, variant, r->argc + 1);
     fx_jit_nrows++;
   }
   unit->n = fx_jit_nrows - unit->first;
 }
 
-static int fx_jit_add_unit(int base, sp_RbVal mod) {
+static int fx_jit_add_unit(int base, sp_RbVal mod, fx_send_block_fn send_block) {
   if (fx_jit_nunits == FX_JIT_UNITS) return -1;
   FxJitUnit *unit = &fx_jit_units[fx_jit_nunits];
   unit->base = base;
   unit->mod = mod;
+  unit->send_block = send_block;
   _sp_gc_root_push((void **)((uintptr_t)&unit->mod | (uintptr_t)1));
   return fx_jit_nunits++;
 }
@@ -457,9 +485,11 @@ static int fx_jit_load_so(const char *path) {
   fx_ext_methods_fn methods = (fx_ext_methods_fn)dlsym(h, name);
   snprintf(name, sizeof name, "fxjit%d_ext_send", base);
   fx_ext_send_fn send = (fx_ext_send_fn)dlsym(h, name);
+  snprintf(name, sizeof name, "fxjit%d_ext_send_block", base);
+  fx_send_block_fn send_block = (fx_send_block_fn)dlsym(h, name);
   snprintf(name, sizeof name, "fxjit%d_class_to_s", base);
   const char *(*to_s)(sp_Class) = (const char *(*)(sp_Class))dlsym(h, name);
-  if (!init || !methods || !send || !to_s) return -1;
+  if (!init || !methods || !send || !send_block || !to_s) return -1;
   /* The init of a unit sets the hooks of the runtime to its own, and
      passes on by class id only some of them (lib/sp_unit.c of spinel).
      The unit of the JIT has the module FxJit and no class that the
@@ -476,7 +506,7 @@ static int fx_jit_load_so(const char *path) {
   for (int i = base; i < base + 64 && cls < 0; i++)
     if (!strcmp(to_s((sp_Class){ i, NULL }), "FxJit")) cls = i;
   if (cls < 0) return -1;
-  int u = fx_jit_add_unit(base, sp_box_class((sp_Class){ cls, NULL }));
+  int u = fx_jit_add_unit(base, sp_box_class((sp_Class){ cls, NULL }), send_block);
   if (u >= 0) fx_jit_table(u, send, methods, cls);
   return u;
 }
@@ -650,7 +680,7 @@ static void fx_jit_init(void) {
   for (int i = 0; i < L.nbuiltins && !k; i++)
     if (fx_kernel_cls(L.builtins[i]->cls_id) && !strcmp(L.builtins[i]->name, "FxJit")) k = L.builtins[i];
   if (k) {
-    int u = fx_jit_add_unit(0, fx_class_box(k));
+    int u = fx_jit_add_unit(0, fx_class_box(k), sp_ext_send_block);
     fx_jit_table(u, sp_ext_send, sp_ext_methods, k->cls_id);
   }
 #ifdef FX_UNITS
@@ -688,6 +718,7 @@ static void fx_jit_attach(const FxClass *c, FxMethod *m, int singleton) {
     if (m->jit->n == FX_JIT_VARIANTS) break;
     m->jit->rows[m->jit->n++] = i;
     r->attached = 1;
+    r->method = m;
     r->dead = 0;
   }
 }
@@ -696,6 +727,8 @@ static void fx_jit_attach(const FxClass *c, FxMethod *m, int singleton) {
    die, and the rows whose bodies call a dead row. */
 static void fx_jit_redefined(const FxClass *c, const FxMethod *m, int singleton) {
   if (!singleton && c->cls_id < 0 && c != L.object) fx_jit_off = 1;
+  /* a variant calls the methods of the classes of the kernel in C */
+  if (fx_kernel_cls(c->cls_id)) fx_jit_off = 1;
   int changed = 0;
   for (int i = 0; i < fx_jit_nrows; i++) {
     FxJitRow *r = &fx_jit_rows[i];
@@ -712,20 +745,46 @@ static void fx_jit_redefined(const FxClass *c, const FxMethod *m, int singleton)
   }
 }
 
+typedef struct {
+  const FxJitRow *r;
+  sp_RbVal *args;
+  int argc;
+  const FxBlock *blk;
+} FxJitCall;
+
+static sp_RbVal fx_jit_run(const void *p) {
+  const FxJitCall *c = p;
+  const FxJitUnit *unit = &fx_jit_units[c->r->unit];
+  if (c->r->block && c->blk)
+    return fx_extm_invoke_block(unit->mod, c->r->variant, c->argc, c->args, sp_box_nil(), c->blk, unit->send_block);
+  sp_RbVal v = sp_box_nil(), mod = unit->mod;
+  FX_UNLOCKED_ROOT(v = c->r->fn(mod, c->argc, c->args), SP_GC_ROOT_RBVAL(v));
+  return v;
+}
+
+/* run(ctx) in a frame of m (walk.c) */
+static sp_RbVal fx_jit_framed(const FxMethod *m, sp_RbVal self, const FxBlock *blk, sp_RbVal (*run)(const void *),
+                              const void *ctx);
+
 /* Runs the variant of m for the kinds of argv, when it has one that is
    live: *out gets the value, and the answer is 1. 0 leaves the call to
-   the walker. */
-static int fx_jit_try(const FxMethod *m, int argc, sp_RbVal *argv, sp_RbVal *out) {
+   the walker. The variant takes self before the arguments. */
+static int fx_jit_try(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (fx_jit_off || argc > FX_PROF_ARGS || L.kwhash) return 0;
   uint8_t key[FX_PROF_ARGS] = { 0 };
   fx_jit_key(argc, argv, key);
   for (int i = 0; i < m->jit->n; i++) {
     const FxJitRow *r = &fx_jit_rows[m->jit->rows[i]];
     if (r->dead || r->argc != argc || memcmp(r->key, key, (size_t)argc)) continue;
+    /* a block of C stops its call with a jump that native code does not
+       take (fx_cblock_stop) */
+    if (r->block && blk && (blk->cfn || !blk->node)) return 0;
     fx_jit_ncalls++;
-    sp_RbVal v = sp_box_nil(), mod = fx_jit_units[r->unit].mod;
-    FX_UNLOCKED_ROOT(v = r->fn(mod, argc, argv), SP_GC_ROOT_RBVAL(v));
-    *out = v;
+    sp_RbVal args[FX_PROF_ARGS + 1];
+    args[0] = self;
+    memcpy(args + 1, argv, sizeof *argv * (size_t)argc);
+    FxJitCall c = { r, args, argc + 1, blk };
+    *out = r->frame ? fx_jit_framed(m, self, blk, fx_jit_run, &c) : fx_jit_run(&c);
     return 1;
   }
   return 0;
@@ -749,24 +808,144 @@ sp_int fx_api_jit_ok(sp_int id) {
   return r && !fx_jit_off && r->attached && !r->dead;
 }
 
-/* the method of the program that row r stands for, by the walker */
-static sp_RbVal fx_jit_walk(const FxJitRow *r, int argc, sp_RbVal *argv) {
-  FxClass *k = r->sdef || strcmp(r->owner, "Object") ? fx_class_named(r->owner) : L.object;
-  sp_RbVal self = !k ? sp_box_nil() : r->sdef ? fx_class_box(k) : L.main;
-  const FxMethod *m = !k ? NULL : r->sdef ? fx_find_smethod(k, r->name) : fx_find_method(k, r->name);
-  if (!m) fx_no_method_args(self, sp_sym_to_s(r->name), argc, argv, FX_MISS_METHOD);
-  return fx_invoke(m, self, argc, argv);
+static int fx_jit_args(sp_RbVal args, sp_RbVal *argv);
+static sp_RbVal fx_jit_def_call(sp_RbVal self, sp_sym name, int argc, sp_RbVal *argv);
+static FxFrame *fx_jit_frame(sp_int off);
+
+static int fx_jit_args(sp_RbVal args, sp_RbVal *argv) {
+  int argc = args.tag == SP_TAG_NIL ? 0 : (int)sp_poly_length(args);
+  if (argc > FX_PROF_ARGS) argc = FX_PROF_ARGS;
+  for (int j = 0; j < argc; j++) argv[j] = sp_poly_arr_get(args, j);
+  return argc;
 }
 
-sp_RbVal fx_api_jit_call(sp_int id, sp_RbVal args) {
+static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk); /* walk.c */
+
+/* The frame of the variant that calls the walker, with the place of the
+   call in it (off: a byte offset in the file of the def); NULL when no
+   variant with a frame is on top. */
+static FxFrame *fx_jit_frame(sp_int off) {
+  FxFrameStack *s = fx_fs();
+  if (!s->depth || !s->tr[s->depth - 1].jit) return NULL;
+  s->tr[s->depth - 1].jit_at = (int)off + 1;
+  return s->tr[s->depth - 1].jit;
+}
+
+static sp_RbVal fx_jit_def_run(const void *p);
+typedef struct {
+  sp_int off;
+  const void *d;
+} FxJitAtCall;
+
+static sp_RbVal fx_jit_at_run(const void *p) {
+  const FxJitAtCall *a = p;
+  fx_jit_frame(a->off);
+  return fx_jit_def_run(a->d);
+}
+
+static sp_RbVal fx_jit_framed_at(const FxMethod *m, sp_RbVal self, sp_int off, const void *d) {
+  FxJitAtCall a = { off, d };
+  return fx_jit_framed(m, self, NULL, fx_jit_at_run, &a);
+}
+
+static sp_RbVal fx_jit_self_call(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, sp_int off, int vcall) {
+  FxFrame *f = fx_jit_frame(off);
+  if (!f) return fx_send(self, name, argc, argv);
+  L.vcall = vcall;
+  return fx_call_self(f, name, argc, argv, NULL);
+}
+
+static sp_RbVal fx_jit_send_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, sp_int off) {
+  fx_jit_frame(off);
+  return fx_send(recv, name, argc, argv);
+}
+
+/* The method name of self, as a call with no receiver finds it. */
+static sp_RbVal fx_jit_def_call(sp_RbVal self, sp_sym name, int argc, sp_RbVal *argv) {
+  const FxMethod *m = NULL;
+  if (self.tag == SP_TAG_CLASS && fx_class_value(self)) m = fx_find_smethod(fx_class_value(self), name);
+  if (!m) m = fx_find_method(fx_lookup_class(self), name);
+  if (m) return fx_invoke(m, self, argc, argv);
+  return fx_send(self, sp_sym_to_s(name), argc, argv);
+}
+
+typedef struct {
+  sp_RbVal self;
+  sp_sym name;
+  int argc;
+  sp_RbVal *argv;
+} FxJitDefCall;
+
+static sp_RbVal fx_jit_def_run(const void *p) {
+  const FxJitDefCall *d = p;
+  return fx_jit_def_call(d->self, d->name, d->argc, d->argv);
+}
+
+/* The def of row id by the walker, when a def took the row back. self is
+   the self of the callee, or nil for a call on a module of the unit. The
+   call is in a frame of the def of the row of the caller, at off, as the
+   walker has it. */
+sp_RbVal fx_api_jit_call(sp_int id, sp_RbVal self, sp_RbVal args, sp_int caller, sp_RbVal cself, sp_int off) {
+  SP_GC_ROOT_RBVAL(self);
   SP_GC_ROOT_RBVAL(args);
-  int argc = (int)sp_poly_length(args);
-  if (argc > FX_PROF_ARGS) argc = FX_PROF_ARGS;
+  SP_GC_ROOT_RBVAL(cself);
   sp_RbVal argv[FX_PROF_ARGS + 1];
-  for (int j = 0; j < argc; j++) argv[j] = sp_poly_arr_get(args, j);
-  const FxJitRow *r = fx_jit_row_of(id);
+  int argc = fx_jit_args(args, argv);
+  const FxJitRow *r = fx_jit_row_of(id), *cr = fx_jit_row_of(caller);
+  if (self.tag == SP_TAG_NIL) {
+    FxClass *k = r->sdef || strcmp(r->owner, "Object") ? fx_class_named(r->owner) : L.object;
+    self = !k ? sp_box_nil() : r->sdef ? fx_class_box(k) : L.main;
+  }
+  FxJitDefCall d = { self, r->name, argc, argv };
   sp_RbVal out;
-  FX_LOCKED(out = fx_jit_walk(r, argc, argv));
+  if (cr && cr->method && cr->method->def) {
+    FX_LOCKED(out = fx_jit_framed_at(cr->method, cself, off, &d));
+  } else {
+    FX_LOCKED(out = fx_jit_def_run(&d));
+  }
   return out;
+}
+
+/* A call with no receiver of a method that is not in the unit, as the
+   walker makes it in the frame of the variant; vcall: it has no
+   arguments and no parentheses. */
+sp_RbVal fx_api_jit_self(sp_RbVal self, const char *name, sp_RbVal args, sp_int off, sp_int vcall) {
+  SP_GC_ROOT_RBVAL(self);
+  SP_GC_ROOT_RBVAL(args);
+  sp_RbVal argv[FX_PROF_ARGS + 1];
+  int argc = fx_jit_args(args, argv);
+  sp_RbVal out;
+  FX_LOCKED(out = fx_jit_self_call(self, name, argc, argv, off, (int)vcall));
+  return out;
+}
+
+/* The place of a yield of a variant in its frame. */
+sp_int fx_api_jit_at(sp_int off) {
+  FX_LOCKED(fx_jit_frame(off));
+  return 0;
+}
+
+/* A call on a value that can be an object of the program. */
+sp_RbVal fx_api_jit_send(sp_RbVal recv, const char *name, sp_RbVal args, sp_int off) {
+  SP_GC_ROOT_RBVAL(recv);
+  SP_GC_ROOT_RBVAL(args);
+  sp_RbVal argv[FX_PROF_ARGS + 1];
+  int argc = fx_jit_args(args, argv);
+  sp_RbVal out;
+  FX_LOCKED(out = fx_jit_send_call(recv, name, argc, argv, off));
+  return out;
+}
+
+/* An ivar of self, and its write. */
+sp_RbVal fx_api_jit_ivar(sp_RbVal self, const char *name) {
+  sp_RbVal out;
+  FX_LOCKED(out = fx_ivar_get(self, sp_sym_intern(name)));
+  return out;
+}
+
+sp_RbVal fx_api_jit_ivar_set(sp_RbVal self, const char *name, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  FX_LOCKED(fx_ivar_set(self, sp_sym_intern(name), v));
+  return v;
 }
 #endif

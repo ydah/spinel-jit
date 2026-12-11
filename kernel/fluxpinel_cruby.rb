@@ -94,7 +94,12 @@ module FluxpinelCRuby
     "fx_api_feed" => ->(session, line) { session.feed(line) },
     # FxJit under CRuby: each variant stands for its method
     "fx_api_jit_ok" => ->(_row) { 1 },
-    "fx_api_jit_call" => ->(_row, _args) { raise NotImplementedError, "Fluxpinel.jit_call under CRuby" }
+    "fx_api_jit_call" => ->(_row, _self, _args, _caller, _cself, _off) { raise NotImplementedError, "Fluxpinel.jit_call under CRuby" },
+    "fx_api_jit_self" => ->(obj, name, args, _off, _vcall) { obj.__send__(name, *args) },
+    "fx_api_jit_send" => ->(obj, name, args, _off) { obj.public_send(name, *args) },
+    "fx_api_jit_at" => ->(_off) { 0 },
+    "fx_api_jit_ivar" => ->(obj, name) { obj.instance_variable_get(name) },
+    "fx_api_jit_ivar_set" => ->(obj, name, v) { obj.instance_variable_set(name, v) }
   }.freeze
 end
 

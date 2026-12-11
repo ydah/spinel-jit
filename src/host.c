@@ -179,7 +179,7 @@ static sp_int fx_extm_block_fn(void *cap, sp_int argc, sp_int *args) {
 /* A call with a block: the method runs in a break scope, where a jump out
    of the block lands. */
 static sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, sp_RbVal kw,
-                                     const FxBlock *blk) {
+                                     const FxBlock *blk, fx_send_block_fn send_block) {
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(kw);
   sp_RbVal pv = fx_block_proc(blk);
@@ -200,11 +200,15 @@ static sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc, 
   const int slot = sp_brk_top;
   if (setjmp(sp_brk_stack[slot - 1]) == 0) {
     int found;
+    /* a unit of the JIT names its own entry (jit.c) */
+    if (send_block) FX_UNLOCKED(found = send_block(self, name, argc, argv, b, &r));
+    else {
 #ifdef FX_EXT_KW
-    FX_UNLOCKED(found = sp_ext_send_kw(self, name, argc, argv, kw, b, &r));
+      FX_UNLOCKED(found = sp_ext_send_kw(self, name, argc, argv, kw, b, &r));
 #else
-    FX_UNLOCKED(found = sp_ext_send_block(self, name, argc, argv, b, &r));
+      FX_UNLOCKED(found = sp_ext_send_block(self, name, argc, argv, b, &r));
 #endif
+    }
     sp_brk_top = slot - 1;
     if (!found) fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
     return r;
@@ -253,7 +257,7 @@ static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_Rb
   L.kwhash = NULL;
   if (kwp && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == kwp) kw = argv[--argc];
 #endif
-  if (blk) return fx_extm_invoke_block(self, name, argc, argv, kw, blk);
+  if (blk) return fx_extm_invoke_block(self, name, argc, argv, kw, blk, NULL);
   sp_RbVal r = sp_box_nil();
   int found;
 #ifdef FX_EXT_KW
@@ -353,6 +357,13 @@ static sp_RbVal fx_entry_invoke(int i, int argc, sp_RbVal *argv) {
 
 static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   (void)m, (void)self, (void)argc, (void)argv, (void)blk;
+  return sp_box_nil();
+}
+
+static __attribute__((unused)) sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc,
+                                                             sp_RbVal *argv, sp_RbVal kw, const FxBlock *blk,
+                                                             fx_send_block_fn send_block) {
+  (void)self, (void)name, (void)argc, (void)argv, (void)kw, (void)blk, (void)send_block;
   return sp_box_nil();
 }
 

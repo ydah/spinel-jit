@@ -175,6 +175,8 @@ typedef struct {
   uint8_t kind;                   /* FX_TR_* */
   uint8_t singleton;              /* the method runs on a class: "A.m", not "A#m" */
   uint8_t levels;                 /* a block: how many blocks deep in its method */
+  struct FxFrame *jit;            /* a variant of the JIT that calls the walker: its frame */
+  int jit_at;                     /* and the byte offset + 1 of the call in its file */
 } FxTrace;
 
 typedef struct FxFrameStack {
@@ -708,6 +710,10 @@ static int fx_encoding_class(const FxClass *k, const char *name, int argc, sp_Rb
 static void fx_host_init(void);
 static sp_RbVal fx_entry_invoke(int i, int argc, sp_RbVal *argv);
 static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+typedef int (*fx_send_block_fn)(sp_RbVal recv, const char *name, int argc, const sp_RbVal *argv, sp_RbVal block,
+                                sp_RbVal *out);
+static sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, sp_RbVal kw,
+                                     const FxBlock *blk, fx_send_block_fn send_block);
 
 /* load.c */
 static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const char *name, int argc,

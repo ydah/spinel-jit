@@ -267,6 +267,35 @@ static int fx_frame_enter(uint64_t serial) {
   return s->depth++;
 }
 
+typedef struct {
+  size_t off;
+  const pm_node_t *hit;
+} FxJitAt;
+
+static bool fx_jit_at_visit(const pm_node_t *n, void *data) {
+  FxJitAt *a = data;
+  if (a->hit) return false;
+  if ((size_t)(n->location.start - fx_source_of(n)->parser.start) == a->off &&
+      (PM_NODE_TYPE_P(n, PM_CALL_NODE) || PM_NODE_TYPE_P(n, PM_YIELD_NODE) ||
+       PM_NODE_TYPE_P(n, PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE))) {
+    a->hit = n;
+    return false;
+  }
+  return true;
+}
+
+/* The node under evaluation in a frame: a variant of the JIT names the
+   offset of its call in the def. */
+static const pm_node_t *fx_trace_node(const FxTrace *t) {
+  if (t->at) return t->at;
+  if (t->jit_at && t->body) {
+    FxJitAt a = { (size_t)(t->jit_at - 1), NULL };
+    pm_visit_node(t->body, fx_jit_at_visit, &a);
+    if (a.hit) return a.hit;
+  }
+  return t->body;
+}
+
 /* What the backtrace says of the frame f (FxTrace). */
 static void fx_frame_tag(const FxFrame *f, int kind, const FxMethod *m, const char *cls, const pm_node_t *body,
                          int singleton, int levels) {
@@ -360,7 +389,7 @@ static sp_StrArray *fx_bt_build(const FxFrameStack *s, int top, int skip) {
   for (int d = top - 1 - skip; d >= 0; d--) {
     SP_GC_SAVE();
     const FxTrace *t = &s->tr[d];
-    const pm_node_t *n = t->at ? t->at : t->body;
+    const pm_node_t *n = fx_trace_node(t);
     const char *label = fx_bt_label(t);
     SP_GC_ROOT_STR(label);
     fx_strs_push(a, n ? sp_sprintf("%s:%d:in '%s'", fx_source_of(n)->path, fx_line(n), label)
@@ -393,7 +422,7 @@ static void fx_bt_land(sp_Exception *e) {
   /* the node of the innermost frame, the first line of the trace, for the
      mark of a NameError (fx_mark_note) */
   const FxTrace *t = s->depth ? &s->tr[s->depth - 1] : NULL;
-  const pm_node_t *n = t ? (t->at ? t->at : t->body) : NULL;
+  const pm_node_t *n = t ? fx_trace_node(t) : NULL;
   if (e) {
     sp_Exception_set_backtrace(e, bt);
     fx_mark_note(e, n);
@@ -818,9 +847,9 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
 #if defined(FX_KERNEL) && defined(FX_UNITS)
   if (SP_UNLIKELY(fx_jit_online)) fx_jit_poll(m);
 #endif
-  if (SP_UNLIKELY(m->jit) && !blk) {
+  if (SP_UNLIKELY(m->jit)) {
     sp_RbVal out;
-    if (fx_jit_try(m, argc, argv, &out)) return out;
+    if (fx_jit_try(m, self, argc, argv, blk, &out)) return out;
   }
   const int prof = SP_UNLIKELY(fx_prof_on) && fx_prof_enabled() && fx_prof_args((FxMethod *)m, argc, argv);
   /* $~ is local to the method: the caller's registers come back on exit */
@@ -836,6 +865,22 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
   if (rx) sp_re_frame_pop(&rf);
   if (prof) fx_prof_ret((FxMethod *)m, argc, argv, v);
   return v;
+}
+
+/* A variant of the JIT that calls the walker (jit.c), in a frame of its
+   method as the def has: fx_api_jit_self calls in it. */
+static sp_RbVal fx_jit_framed(const FxMethod *m, sp_RbVal self, const FxBlock *blk, sp_RbVal (*run)(const void *),
+                              const void *ctx) {
+  SP_GC_SAVE();
+  sp_RbVal me = self;
+  SP_GC_ROOT_RBVAL(me);
+  const pm_def_node_t *def = m->def;
+  FX_FRAME(f, &def->locals, me, m->lexical ? m->lexical : m->owner);
+  f.method = m;
+  f.block = blk;
+  fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
+  f.fs->tr[f.depth].jit = &f;
+  return run(ctx);
 }
 
 /* ---- blocks ---- */
