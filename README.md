@@ -32,6 +32,8 @@ feature is one public repository.
   checks the master of spinel (docs/development.md).
 - `FLUXPINEL_JIT=off` gives the behavior of Fluxpinel with no JIT at
   each commit.
+- [docs/spinel-workarounds.md](docs/spinel-workarounds.md) lists each
+  place where this repository goes around a problem of spinel.
 
 ```sh
 make deps            # fetch and build the pinned spinel into spinel/

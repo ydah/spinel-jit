@@ -50,6 +50,10 @@ of spinel. Run it each night. CI runs the same checks each week (the job
 
 ### When a change of spinel breaks the JIT
 
+[spinel-workarounds.md](spinel-workarounds.md) lists the problems of
+spinel that the JIT goes around, with a reproducer of each. When the pin
+moves, run the reproducers: a fixed one lets its workaround go.
+
 | Symptom | Cause | What to do |
 |---|---|---|
 | `make test-jit` stops in `tools/jit_gen.rb` with an error of prism | The prism of the CRuby that runs the tools does not read a test. | Run the tools with CRuby 4.0. |

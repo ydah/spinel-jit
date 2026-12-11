@@ -1,0 +1,169 @@
+# Workarounds of spinel
+
+This file lists each place where this repository goes around a problem
+that spinel should fix, instead of fixing it in spinel. Add an entry
+each time a new workaround goes in, and remove the workaround when the
+fix reaches the pin (`SPINEL_COMMIT`).
+
+The pin is `320c1c4eb` (the branch `jit-kernel-iface` of ydah/spinel, on
+`units-iface` `6216596e6`). Each reproducer below was run on it. `S` is
+the spinel checkout (`spinel/`).
+
+| ID | Title | Status |
+|---|---|---|
+| W1 | `case/in` with a String pattern on a Float or Symbol emits C that does not compile | open |
+| W2 | The init of a unit sets the runtime hooks of the process | fixed on the fork branch `units-runtime` in `f96f977a0`; the workaround stays until checked |
+| W3 | An interface cannot start at class id 0 | open |
+| W4 | `--ext-class all` with `--use` reopens an imported class | open |
+| W5 | The root of the units cannot own an interface | open |
+| W6 | A break out of a block that native `loop` yields to ends the process | open, cause not isolated |
+
+## W1: `case/in` with a String pattern on a Float or Symbol emits C that does not compile
+
+- Seen at: `c37cf0644` (matz/spinel), and still at the pin.
+- Symptom: spinel writes `_t1 == ((char *)...)` with `_t1` a `double`, and
+  the C compiler stops.
+- Reproducer (`w1.rb`):
+
+  ```ruby
+  #: (Float) -> String
+  def kind(v)
+    case v
+    in Integer | Float => n if n > 100 then "big"
+    in "" then "empty"
+    else "other"
+    end
+  end
+  puts kind(1.5)
+  ```
+
+  `$S/spinel w1.rb -o w1` gives
+  `w1.rb:4: error: invalid operands to binary expression ('sp_float' (aka 'double') and 'char *')`.
+- What this repository does: the check of a unit of the JIT
+  (`Jit#check` in `lib/fluxpinel/xpin/jit.rb`) compiles the unit with
+  `-fsyntax-only` and leaves out each method at a line that the C
+  compiler refuses (`build/jit/jit.txt` gives the reason).
+- What spinel should do: the codegen of a value pattern of `case/in`
+  should test the class of the subject before it compares, or leave out
+  an arm whose pattern cannot match the static type of the subject (the
+  pattern codegen of `src/codegen*.c`).
+
+## W2: The init of a unit sets the runtime hooks of the process
+
+- Seen at: `9c5bbbc5e` (`units-runtime`).
+- Symptom: after a unit loads, `Module#class` answers `Class` for a module
+  of the root: the unit's init wrote hooks that no class id selects
+  (`sp_class_is_module_fn` and others) with its own versions.
+- Reproducer: `make test-jit` at `9c5bbbc5e` with the save and restore
+  below taken out: six tests of `test/m3` fail in the run on the shared
+  object (`Module` against `Class`).
+- What this repository does: `fx_jit_load_so` in `src/jit.c` saves the
+  hooks of `FX_JIT_HOOKS` before the init of a unit and restores them
+  after it.
+- What spinel should do: pass each hook on by class id (done in
+  `f96f977a0`, "Pass every hook of a unit on by class id").
+- Status: fixed on the fork branch. The save and restore stay until a
+  run of `make test-jit` without them passes on the pin.
+
+## W3: An interface cannot start at class id 0
+
+- Seen at: `290f7d754` (`units-iface`), and still at the pin.
+- Symptom: a unit that uses an interface with `--base 0` stops:
+  `the class ids of unit k (from 0) meet those of the unit before it`.
+  The pad check (`unit_pad_check`) expects the first pad module at id 0,
+  and with base 0 no pad comes before the stubs.
+- Reproducer:
+
+  ```ruby
+  # k.rb
+  class Counter
+    def initialize(n) = @n = n
+    def bump(k) = @n += k
+  end
+  ```
+
+  ```rbs
+  # k.rbs
+  class Counter
+    def initialize: (Integer) -> void
+    def bump: (Integer) -> Integer
+  end
+  ```
+
+  ```sh
+  printf 'def go(c) = c.bump(1)\n' > u.rb
+  $S/spinel iface k.rbs --unit k --base 0 --src k.rb -o k.iface
+  $S/spinel u.rb -c --unit u --unit-base 64 --use k.iface -o u.c
+  ```
+- What this repository does: the interface of the kernel starts at id 1
+  (`lib/fluxpinel/xpin/kernel_iface.rb`). The root of a host build has
+  the module `Fluxpinel` at id 0, which each unit has of its own, so the
+  interface leaves it out. A kernel whose id 0 is another class gets no
+  interface.
+- What spinel should do: `unit_pad_check` and `unit_prelude_build`
+  (`src/unit_iface.c`) should take the id of the first pad from where the
+  prelude puts it, or the prelude should not need a pad at id 0.
+
+## W4: `--ext-class all` with `--use` reopens an imported class
+
+- Seen at: `290f7d754`, and still at the pin.
+- Symptom: `class A belongs to unit ab: it cannot be reopened to define
+  'spinel_ext_fwd__0__new'`. The table of `--ext-class all` adds a
+  forwarder `new` to each class, the imported ones too.
+- Reproducer:
+
+  ```sh
+  printf 'module Pad; end\nclass A\n  def f(x) = x\nend\n' > ab.rb
+  printf 'class A\n  def f: (Integer) -> Integer\nend\n' > ab.rbs
+  printf 'def go(a) = a.f(1)\n' > v.rb
+  $S/spinel iface ab.rbs --unit ab --base 1 --src ab.rb -o ab.iface
+  $S/spinel v.rb -c --unit v --unit-base 64 --use ab.iface --ext-class all -o v.c
+  ```
+- What this repository does: a unit of the JIT with the interface of the
+  kernel is compiled with `--ext-class FxJit` (`Jit#uses`), the one class
+  whose table the interpreter reads.
+- What spinel should do: `--ext-class all` should skip the classes that
+  an interface imports (the forwarders that `src/analyze_desugar.c` adds).
+
+## W5: The root of the units cannot own an interface
+
+- Seen at: `290f7d754`, and still at the pin.
+- Symptom: `spinel k.rb -c --ext-init k_init --unit-root --iface k.iface`
+  stops: `--unit-base, --use and --iface need --unit`, and `--unit-root`
+  takes no `--unit`. The kernel of a host build is the root, so its
+  classes have no interface that spinel checks.
+- Reproducer: the command above, with `k.rb` and `k.iface` of W3.
+- What this repository does: `KernelIface.write`
+  (`lib/fluxpinel/xpin/kernel_iface.rb`) writes the interface from what
+  the root has: the class ids of `sp_class_to_s` in the C of the kernel,
+  the types of `spinel --emit-rbs` (a module comes out as `class`), and
+  only the methods of the table of `--ext-class` with the count of the
+  RBS and no block. Nothing checks the root against it.
+- What spinel should do: let `--unit-root` take `--iface`, with the root
+  name (`sp`) as the unit of the interface, and check the root against it
+  as an owner (`src/main.c`, the checks of the unit options).
+
+## W6: A break out of a block that native `loop` yields to ends the process
+
+- Seen at: `9c5bbbc5e`, and still at the pin.
+- Symptom: a native variant of `def each; i = 0; loop { yield(i += 1) }; end`
+  gets a block of the interpreter. A `break` in that block ends the
+  process with SIGSEGV. The same with `while` passes.
+- Reproducer (Fluxpinel): `test/m3/lazy.rb` (the class `Count`) in the
+  JIT-forced run of `make test-jit`, with the check of a yield in a block
+  taken out of `Jit#scan`. A reproducer in spinel alone is not written
+  yet: the jump of the break comes from the interpreter
+  (`fx_extm_invoke_block` in `src/host.c`), through the block of the
+  native `loop`.
+- What this repository does: `Jit#scan` leaves out a method with a yield
+  inside a block of its body ("a yield in a block").
+- What spinel should do: not known yet. The likely place is the handler
+  of `StopIteration` that `loop` pushes, which a jump of `sp_brk_stack`
+  passes over.
+
+## Fixed on fork branches
+
+- `320c1c4eb` on `jit-kernel-iface` of ydah/spinel: `spinel iface` took a
+  namespaced class as a parameter type (`(A::B) -> C`) for a keyword
+  parameter, as its check looked for any colon. The check now looks for
+  `name:` and `?name:` (`tools/iface.rb`).
