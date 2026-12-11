@@ -295,6 +295,18 @@ the cache.
   the kernel; `Spinel::Unit.load` of spinel (a check of the manifest)
   is not used yet.
 
+## The oracle
+
+`make oracle` on the pin (`320c1c4eb`, the build of the JIT): of 14067
+tests, 11618 agree, 0 aot_differs, 0 shared_differs, 1041 fx_differs, 1
+all_differ (`raise_frame_builtin`, which the oracle at `c37cf0644` has
+too), 21 fx_crash. The Fluxpinel of `c37cf0644` before the JIT
+(`e4eaefe`), on the same tests, gives a wrong answer on each of the
+1041 fx_differs and on 20 of the fx_crash. The one left,
+`tools_alloc_diff`, timed out at 30 s under load and agrees in a run of
+its own. `--agree` runs of both builds on the whole corpus agree, test
+by test, apart from such timeouts and the trap tests under load.
+
 ## Differences from the procedure
 
 - `FX_M_JIT` is a def with a table (`FxMethod.jit`), not a kind of its
