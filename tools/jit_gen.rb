@@ -1,8 +1,10 @@
 # jit_gen.rb -- the unit of make test-jit: the native variants of the
 # methods of the profiles of a run of the tests (lib/fluxpinel/xpin/jit.rb).
 #
-# Usage: ruby tools/jit_gen.rb OUT.rb SPINEL KERNEL_DIR MIN PROFILE...
+# Usage: ruby tools/jit_gen.rb [--so SO BASE] OUT.rb SPINEL KERNEL_DIR MIN PROFILE...
 #
+# With --so, the unit has the class id base BASE and is compiled to the
+# shared object SO (fxjitBASE.so), as `xpin jit compile` does.
 # OUT.txt gets the methods that the unit leaves out, with the reason.
 # FX_KIT_CFLAGS (the Makefile exports it) are the flags of the C compiler
 # that checks the C of each method.
@@ -16,12 +18,17 @@ require_relative "../lib/fluxpinel/xpin/run"
 require_relative "../lib/fluxpinel/xpin/profile"
 require_relative "../lib/fluxpinel/xpin/jit"
 
+so, base = ARGV.shift(3).drop(1) if ARGV[0] == "--so"
 out, spinel, kernel, min, *profiles = ARGV
 abort "usage: ruby tools/jit_gen.rb OUT.rb SPINEL KERNEL_DIR MIN PROFILE..." if profiles.empty?
 all = profiles.reduce({ "methods" => [] }) { |a, f| Fluxpinel::Xpin::Profile.merge(a, Fluxpinel::Xpin::Profile.read(f)) }
 jit = Fluxpinel::Xpin::Jit.new(spinel: spinel, kernel: kernel, overflow: "promote", work: File.dirname(out),
                                cc: ENV.fetch("CC", "cc"), cflags: ENV.fetch("FX_KIT_CFLAGS"))
-text, rows = jit.unit(all["methods"], min: Integer(min))
+text, rows = jit.unit(all["methods"], min: Integer(min), base: Integer(base || 0))
+if so && text
+  why = jit.shared(text, so)
+  abort "jit_gen: #{why}" if why
+end
 File.write(out, text || "require_relative #{File.join(File.expand_path(kernel), 'fluxpinel').inspect}\nmodule FxJit\n  def self.jit_table = \"\"\nend\n")
 File.write(out.sub(/\.rb\z/, ".txt"),
            jit.left_out.map { |m, why| "#{m['file']}:#{m['line']} #{m['name']}: #{why}\n" }.join)

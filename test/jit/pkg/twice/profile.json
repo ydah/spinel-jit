@@ -1,0 +1,4 @@
+{"version":1,"methods":[
+{"file":"twice.rb","line":2,"name":"twice","owner":"Twice","module":true,"singleton":true,"calls":5000,"varied":false,
+ "rows":[{"args":["Integer"],"ret":"Integer","count":5000}]}
+]}

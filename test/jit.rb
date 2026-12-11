@@ -104,6 +104,75 @@ Dir.mktmpdir do |tmp|
         File.read(File.join(aot, "build/xpin/work/kernel.c")).include?("Score_s_score"), "#{out}#{err}")
   out, = Open3.capture3(File.join(aot, "build/xpin/fluxpinel"), "bin/main.rb", "2000", chdir: aot)
   check("the binary of the proposal", out == "4997500.0\n", out)
+  # layer 2 and 3 (jit = "offline" and "online"): a kit with the units of
+  # spinel only
+  if File.read(File.join(bin, "kit.conf")).include?("\nunits=1\n")
+    cache = File.join(tmp, "cache")
+    env = { "FLUXPINEL_JIT_CACHE" => cache }
+    off = File.join(tmp, "offline")
+    FileUtils.cp_r(File.join(HERE, "fib"), off)
+    File.write(File.join(off, "spin.toml"), File.read(File.join(off, "spin.toml")).sub('"static"', '"offline"'))
+    Open3.capture3(env, XPIN, "profile", "--", "15", chdir: off)
+    out, err, st = Open3.capture3(env.merge("FLUXPINEL_JIT" => "force"), XPIN, "build", chdir: off)
+    sos = Dir.glob(File.join(cache, "*", "fxjit*.so"))
+    check("xpin build with jit = offline compiles to the cache", st.success? && sos.size == 1 &&
+          err.include?("jit: 2 native variants in #{File.dirname(sos[0])}"), "#{out}#{err}")
+    check("the directory of the cache is the user's alone", sos.size == 1 && (File.stat(File.dirname(sos[0])).mode & 0o777) == 0o700)
+    binary = File.join(off, "build/xpin/fluxpinel")
+    out, err, st = Open3.capture3(env.merge("FLUXPINEL_JIT" => "force"), binary, "bin/main.rb", "25", chdir: off)
+    check("the binary loads the unit and runs its variants", st.success? && out == "75025\n27.5\n" &&
+          err.include?("jit: 3 calls ran a native variant (1 units)"), "#{out}#{err}")
+    out, err, st = Open3.capture3(env.merge("FLUXPINEL_JIT" => "off"), binary, "bin/main.rb", "25", chdir: off)
+    check("FLUXPINEL_JIT=off loads no unit", st.success? && out == "75025\n27.5\n" && !err.include?("jit:"), "#{out}#{err}")
+    unless sos.empty?
+      File.chmod(0o777, sos[0])
+      out, err, = Open3.capture3(env.merge("FLUXPINEL_JIT" => "force"), binary, "bin/main.rb", "25", chdir: off)
+      check("a unit that others can write does not load", err.include?("jit: 0 calls ran a native variant (0 units)"), "#{out}#{err}")
+      File.chmod(0o755, sos[0])
+    end
+    out, err, st = Open3.capture3(env, XPIN, "jit", "compile", "--min", "100000", chdir: off)
+    check("xpin jit compile with no hot method", st.success? && err.include?("jit: no method of the profile goes in") &&
+          Dir.glob(File.join(cache, "*", "fxjit*.so")).size == 1, "#{out}#{err}")
+    out, err, st = Open3.capture3(env, XPIN, "jit", "compile", "--min", "1", chdir: off)
+    now = Dir.glob(File.join(cache, "*", "fxjit*.so"))
+    check("xpin jit compile writes a new unit in place of the last", st.success? && now.size == 1 && now != sos, "#{out}#{err}")
+    out, err, st = Open3.capture3(env, XPIN, "jit", "clear", chdir: off)
+    check("xpin jit clear", st.success? && Dir.glob(File.join(cache, "*", "fxjit*.so")).empty?, "#{out}#{err}")
+    # jitd takes the profile of a run (FLUXPINEL_PROFILE=.fluxpinel/runs/%p.json)
+    runs = File.join(off, ".fluxpinel/runs")
+    FileUtils.mkdir_p(runs)
+    Open3.capture3(env.merge("FLUXPINEL_PROFILE" => File.join(runs, "%p.json")), binary, "bin/main.rb", "12", chdir: off)
+    out, err, st = Open3.capture3(env.merge("FLUXPINEL_JIT" => "force"), XPIN, "jitd", "--once", chdir: off)
+    check("xpin jitd takes the profiles of the runs", st.success? && Dir.glob(File.join(runs, "*")).empty? &&
+          Dir.glob(File.join(cache, "*", "fxjit*.so")).size == 1, "#{out}#{err}")
+    # the profile of a package (B7): xpin add compiles its methods
+    FileUtils.cp_r(File.join(HERE, "pkg"), File.join(tmp, "pkg"))
+    File.write(File.join(off, "bin/twice.rb"), "require \"twice\"\np Twice.twice(21)\n")
+    out, err, st = Open3.capture3(env, XPIN, "add", "twice", "--path", "../pkg/twice", chdir: off)
+    check("xpin add compiles the profile of the package", st.success? && err.include?("jit: "), "#{out}#{err}")
+    out, err, st = Open3.capture3(env.merge("FLUXPINEL_JIT" => "force"), binary, "-I", File.join(tmp, "pkg/twice"),
+                                  "bin/twice.rb", chdir: off)
+    check("the first run after xpin add runs the variant of the package", st.success? && out == "42\n" &&
+          err.include?("jit: 1 calls ran a native variant"), "#{out}#{err}")
+
+    # layer 3: the binary compiles fib while it runs
+    on = File.join(tmp, "online")
+    FileUtils.cp_r(File.join(HERE, "online"), on)
+    out, err, st = Open3.capture3(env, XPIN, "build", chdir: on)
+    check("xpin build with jit = online", st.success?, "#{out}#{err}")
+    binary = File.join(on, "build/xpin/fluxpinel")
+    out, err, st = Open3.capture3(env.merge("FLUXPINEL_JIT" => "force", "FLUXPINEL_JIT_HOT" => "100"), binary, "bin/main.rb", chdir: on)
+    check("a hot def gets a variant while the program runs", st.success? && out == "6765\n" && err =~ /jit: [1-9]\d* calls ran a native variant \(1 units\)/,
+          "#{out}#{err}")
+    out, err, st = Open3.capture3(env.merge("FLUXPINEL_JIT" => "force", "FLUXPINEL_JIT_HOT" => "100",
+                                            "FLUXPINEL_JIT_UNITS" => "2"), binary, "bin/redefine.rb", "4", chdir: on)
+    check("the units that load stay at the bound", st.success? && out == "11\n22\n33\n" && err =~ /\((1|2) units\)/, "#{out}#{err}")
+    out, err, st = Open3.capture3(env.merge("FLUXPINEL_JIT" => "force", "FLUXPINEL_JIT_HOT" => "100", "PATH" => "/nonexistent",
+                                            "FLUXPINEL_JIT_CACHE" => File.join(tmp, "cache2")), binary, "bin/redefine.rb", "2", chdir: on)
+    check("with no C compiler, the binary tells it once and goes on", st.success? && out == "11\n22\n33\n" &&
+          err.scan("no C compiler").size == 1, "#{out}#{err}")
+  end
+
 end
 
 puts "#{$count - $failed}/#{$count} passed"

@@ -7,7 +7,11 @@
 #   notice = "on"            # "off": `xpin run` does not tell what it does
 #   rbs = "sig"              # the directory of RBS files that spinel reads (--rbs)
 #   jit = "static"           # native variants of the hot methods of the profile
-#                            # (xpin profile) go in the build; "off" by default
+#                            # (xpin profile) go in the build; "off" by default.
+#                            # "offline": they go in shared objects of the
+#                            # cache of the JIT (xpin jit compile), which the
+#                            # binary loads at start. "online": the binary
+#                            # also compiles them while the program runs.
 #
 # Each value is a string. spin reads the other sections of the file. This
 # reader looks at one more thing only: whether [dependencies] has a line.
@@ -16,12 +20,17 @@ module Fluxpinel
   module Xpin
     class Settings
       KEYS = %w[aot main on_stale notice rbs jit].freeze
-      JIT = %w[off static].freeze
+      JIT = %w[off static offline online].freeze
       ON_STALE = %w[interpret build ask].freeze
       NOTICE = %w[on off].freeze
       MAIN = /\A[A-Z]\w*(::[A-Z]\w*)*\.[a-z_]\w*[?!]?\z/
 
       attr_reader :path, :aot, :main, :on_stale, :rbs, :jit
+
+      # the binary loads native variants from the cache of the JIT
+      def shared_jit?
+        %w[offline online].include?(@jit)
+      end
 
       # `xpin run` tells what it does with an old native part
       def notice?

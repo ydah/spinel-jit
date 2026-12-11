@@ -6,8 +6,10 @@
 # min times or more, a singleton method for each of its most common
 # combinations of kinds (FX_JIT_VARIANTS), with the body of the def and an
 # inline RBS type. spinel compiles the file with the kernel of a host
-# build (`xpin build` with jit = "static", make test-jit). FxJit.jit_table
-# tells the interpreter which def each variant stands for (src/jit.c).
+# build (`xpin build` with jit = "static", make test-jit), or as a unit of
+# its own, a shared object that the host loads from the cache of the JIT
+# (Jit#shared). FxJit.jit_table tells the interpreter which def each
+# variant stands for (src/jit.c).
 #
 # A method goes in only when its body has nothing that a variant cannot
 # do as the def does:
@@ -89,8 +91,9 @@ module Fluxpinel
 
       # The text of the unit for the methods of the profile, and the
       # number of its variants. nil when no method goes in.
-      def unit(methods, min:)
+      def unit(methods, min:, base: 0)
         @parsed = {}
+        @base = base
         cands = methods.select { |m| m["calls"] >= min }.filter_map { |m| candidate(m) }
         loop do
           resolve(cands)
@@ -103,6 +106,33 @@ module Fluxpinel
           bad.each { |c, why| @left_out << [c.m, why] }
           cands -= bad.map(&:first)
         end
+      end
+
+      # The C compiler and its flags for a shared object of a unit.
+      SHARED = RUBY_PLATFORM.include?("darwin") ? "-shared -undefined dynamic_lookup" : "-shared"
+
+      # Compiles text, a unit of base (Jit#unit), to the shared object so:
+      # spinel --unit fxjitBASE, then the C compiler. Answers the words of
+      # the one that failed, or nil.
+      def shared(text, so)
+        name = "fxjit#{@base}"
+        rb = File.join(@work, "#{name}.rb")
+        c = File.join(@work, "#{name}.c")
+        File.write(rb, text)
+        out, st = Open3.capture2e(@spinel, rb, "-c", "-o", c, "--force", "--int-overflow", @overflow,
+                                  "--unit", name, "--unit-base", @base.to_s, "--ext-class", "all")
+        return "spinel: #{why_of(out)}" unless st.success?
+        o = File.join(@work, "#{name}.o")
+        out, st = Open3.capture2e("#{@cc} #{@cflags} -w -fPIC -c #{c.shellescape} -o #{o.shellescape} && " \
+                                  "#{@cc} #{SHARED} #{o.shellescape} -o #{so.shellescape}")
+        st.success? ? nil : "cc: #{why_of(out)}"
+      end
+
+      # FNV-1a, 64 bits, of the text of a def (fx_jit_fnv of src/jit.c)
+      def self.fnv(text)
+        h = 0xcbf29ce484222325
+        text.each_byte { |b| h = ((h ^ b) * 0x100000001b3) & 0xffffffffffffffff }
+        h.to_s(16)
       end
 
       private
@@ -240,7 +270,7 @@ module Fluxpinel
             out << "  def self.#{variant(c, i)}(#{params.join(', ')})\n    #{body.gsub("\n", "\n    ")}\n  end\n"
             (first..out.count("\n")).each { |n| @lines[n] = c }
             table << [c.m["file"], c.m["line"], c.m["name"], c.m["owner"], c.m["singleton"] ? 1 : 0,
-                      variant(c, i), r["args"].join(","), deps.join(",")].join("\t") << "\n"
+                      variant(c, i), r["args"].join(","), deps.join(","), Jit.fnv(c.def.slice)].join("\t") << "\n"
           end
         end
         out << "\n  def self.jit_table = #{table.inspect}\nend\n"
@@ -257,7 +287,7 @@ module Fluxpinel
           out << c.src.byteslice(at, n.location.start_offset - at)
           callee = callee_of(by, c, n)
           args = (n.arguments&.arguments || []).map { |a| text(c, a.location.start_offset, a.location.end_offset, by) }
-          row = callee.index
+          row = @base * 65536 + callee.index
           out << "(Fluxpinel.jit_ok(#{row}) != 0 ? FxJit.#{variant(callee, 0)}(#{args.join(', ')}) : " \
                  "Fluxpinel.jit_call(#{row}, [#{args.join(', ')}]))"
           at = n.location.end_offset
@@ -298,8 +328,9 @@ module Fluxpinel
 
       def spinel(file)
         c = File.join(@work, "jit_check.c")
+        mode = @base.positive? ? ["--unit", "fxjit#{@base}", "--unit-base", @base.to_s] : ["--ext-init", "fx_kernel_init"]
         out, st = Open3.capture2e(@spinel, file, "-c", "-o", c, "--force",
-                                  "--int-overflow", @overflow, "--ext-init", "fx_kernel_init", "--ext-class", "all")
+                                  "--int-overflow", @overflow, *mode, "--ext-class", "all")
         return [out, false] unless st.success?
         out, st = Open3.capture2e("#{@cc} #{@cflags} -fsyntax-only -w #{c.shellescape}")
         [out.lines.grep(/error:/).join, st.success?]
@@ -307,10 +338,13 @@ module Fluxpinel
 
       def relative(path, dir) = Jit.relative(path, dir)
 
-      # path as a require_relative from a file in dir names it
+      # path as a require_relative from a file in dir names it. Both are
+      # real paths, as spinel reads the one of the file (/tmp of macOS is
+      # /private/tmp).
       def self.relative(path, dir)
-        a = File.expand_path(path).split("/")
-        b = File.expand_path(dir).split("/")
+        real = ->(f) { File.exist?(f) ? File.realpath(f) : File.expand_path(f) }
+        a = real.(path).split("/")
+        b = real.(dir).split("/")
         a.shift && b.shift while !a.empty? && !b.empty? && a[0] == b[0]
         (([".."] * b.size) + a).join("/")
       end

@@ -24,6 +24,7 @@
 #                           each source file
 #   build/xpin/work/        the files of the steps
 
+require "digest"
 require "fileutils"
 require "rbconfig"
 require "shellwords"
@@ -108,6 +109,17 @@ module Fluxpinel
         start = now
         flags = packages(allow)
         jit = settings.jit == "static" ? jit_unit(settings, source) : nil
+        if settings.shared_jit?
+          raise Failure, "#{settings.path}: jit = \"#{settings.jit}\" needs a spinel with units (spinel --unit)" unless @kit.units?
+          # the kernel is the root of the units of the cache: the file of
+          # aot, or one that only requires the functions of Fluxpinel
+          unless source
+            source = File.join(@work, "root.rb")
+            FileUtils.mkdir_p(@work)
+            File.write(source, "require_relative #{Jit.relative(File.join(@kit.kernel, 'fluxpinel'), @work).inspect}\n")
+          end
+          jit = source
+        end
         if aot.nil? && jit.nil? && flags.links.empty?
           raise Failure, "#{settings.path}: [fluxpinel] has no aot and no package has C code, " \
                          "so the project has no native part"
@@ -116,7 +128,8 @@ module Fluxpinel
         kernel = nil
         if aot || jit
           kernel_c = File.join(@work, "kernel.c")
-          what = [aot, jit && "the native variants of #{Profile::FILE}"].compact.join(" and ")
+          what = [aot, settings.jit == "static" && "the native variants of #{Profile::FILE}"].select { |w| w }.join(" and ")
+          what = "the root kernel of the JIT" if what.empty?
           step("spinel compiles #{what}") { spinel(jit || source, kernel_c, settings, flags) }
           kernel = File.read(kernel_c)
           File.write(File.join(@work, "kernel_defines.h"), defines_of(kernel))
@@ -128,7 +141,8 @@ module Fluxpinel
             tool("entry_gen.rb", settings.main.to_s, File.join(@work, "kernel.h"), to: "entries.c")
             tool("ivar_gen.rb", kernel_c, to: "ivars.c")
           end
-          link(kernel, settings.main, [flags.links.shelljoin, kernel ? links_of(kernel) : ""].reject(&:empty?).join(" "))
+          link(kernel, settings.main, [flags.links.shelljoin, kernel ? links_of(kernel) : ""].reject(&:empty?).join(" "),
+               online: settings.jit == "online")
           # the binary tells the methods of its kernel that its
           # interpreter runs (fills.rb), and runs no program
           fills = File.join(@work, Fills::FILE)
@@ -144,8 +158,9 @@ module Fluxpinel
                    Record.text(stamp: @kit.stamp, aot: settings.aot, main: settings.main, flags: flags.text,
                                started: started, seconds: format("%.1f", took),
                                sources: [File.realpath(settings.path), *sources.reject { |f| f.start_with?(@out + "/") },
-                                         *rbs_files(settings), *(jit ? [File.join(@root, Profile::FILE)] : [])]))
+                                         *rbs_files(settings), *(settings.jit == "static" && jit ? [File.join(@root, Profile::FILE)] : [])]))
         say "built #{OUT}/fluxpinel in #{seconds(took)}"
+        JitCache.new(@prog, @kit, @root).compile(JitCache.min) if settings.shared_jit? && JitCache.profile?(@root)
       end
 
       def now
@@ -196,6 +211,7 @@ module Fluxpinel
                 "-I", @kit.kernel, "--ext-init", "fx_kernel_init", "--ext-class", "all"]
         args.push("--ext-entry", settings.main) if settings.main
         args.push("--rbs", rbs_dir(settings)) if settings.rbs
+        args.push("--unit-root") if settings.shared_jit?
         sh(args.shelljoin + " " + flags.text)
       end
 
@@ -243,12 +259,14 @@ module Fluxpinel
       # The binary: Fluxpinel with the kernel, or Fluxpinel alone for a
       # project with no native part of its own (kernel is nil). links are
       # the inputs of the link that the packages and the kernel add.
-      def link(kernel, main, links)
+      def link(kernel, main, links, online: false)
         env = { "CPATH" => @kit.cpath, "LIBRARY_PATH" => @kit.library_path }.reject { |_, v| v.empty? }
         work = @work.shellescape
         src = @kit.src.shellescape
+        # the id of the kernel names the directory of the cache of the JIT
+        id = kernel && Digest::SHA256.hexdigest(kernel)[0, 16]
         with_kernel = [
-          "-DFX_KERNEL=fx_kernel_init", *(main ? ["'-DFX_KERNEL_MAIN=\"#{main}\"'"] : []),
+          "-DFX_KERNEL=fx_kernel_init", *(main ? ["'-DFX_KERNEL_MAIN=\"#{main}\"'"] : []), "'-DFX_JIT_ID=\"#{id}\"'", *(online ? ["-DFX_JIT_ONLINE"] : []),
           "-include #{src}/kernel_prelude.h", "-include #{work}/kernel.c",
           "-include #{work}/entries.c", "-include #{work}/ivars.c"
         ]

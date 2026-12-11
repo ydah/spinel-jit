@@ -9,7 +9,9 @@
 #   xpin add NAME ...    `spin add NAME ...` adds the package to
 #                        [dependencies] and locks it. The options are
 #                        those of spin (--version, --git, --ref, --path,
-#                        --features).
+#                        --features). With jit = "offline" or "online",
+#                        the profile of the package goes to the cache of
+#                        the JIT (jit_cache.rb).
 
 module Fluxpinel
   module Xpin
@@ -43,7 +45,21 @@ module Fluxpinel
       def add(args)
         raise Failure, "no spin.toml in #{@root} (#{@prog} init writes one)" unless File.file?(@toml)
         raise Failure, "add takes the name of a package: #{@prog} add NAME [OPTION...]" if args.empty?
-        system(@kit.spin, "add", *args, chdir: @root) ? 0 : 1
+        return 1 unless system(@kit.spin, "add", *args, chdir: @root)
+        jit_of_packages
+        0
+      end
+
+      private
+
+      # With jit = "offline" or "online" and a binary, the methods of the
+      # profiles of the packages (profile.json) go to the cache of the JIT
+      # now, so the first run of the binary has them.
+      def jit_of_packages
+        settings = Settings.read(@toml)
+        return unless settings.shared_jit? && File.executable?(File.join(@root, Build::OUT, "fluxpinel"))
+        Build.new(@prog, @kit, @root).packages(false, quiet: true)
+        JitCache.new(@prog, @kit, @root).compile(JitCache.min)
       end
     end
   end

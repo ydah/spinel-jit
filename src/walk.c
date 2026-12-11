@@ -815,6 +815,9 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
   /* the count of calls, and the kinds of the arguments with a profile
      (jit.c); the method is heap memory that the callers see as const */
   ((FxMethod *)m)->calls++;
+#if defined(FX_KERNEL) && defined(FX_UNITS)
+  if (SP_UNLIKELY(fx_jit_online)) fx_jit_poll(m);
+#endif
   if (SP_UNLIKELY(m->jit) && !blk) {
     sp_RbVal out;
     if (fx_jit_try(m, argc, argv, &out)) return out;

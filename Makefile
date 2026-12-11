@@ -69,7 +69,11 @@
 
 -include config.mk
 DEPS_SPINEL = $(CURDIR)/spinel
-SPINEL_URL ?= https://github.com/matz/spinel.git
+# The pin is a commit of the branch units-runtime of the fork ydah/spinel:
+# the unit mode of spinel, which the shared objects of the JIT need. The
+# master of spinel is the one of matz/spinel (SPINEL_UPSTREAM_URL).
+SPINEL_URL ?= https://github.com/ydah/spinel.git
+SPINEL_UPSTREAM_URL ?= https://github.com/matz/spinel.git
 SPINEL_COMMIT := $(shell cat SPINEL_COMMIT)
 # A source archive (make dist) has the file .fluxpinel-dist, which holds
 # the commit of its spinel source, and the source in deps/spinel. A build
@@ -252,7 +256,7 @@ KIT_BUILTINS = $(KIT_SPINEL)/builtins
 # The runtime of spinel holds a String as its handle (SP_ONE_STRING).
 BASE_CFLAGS = -O2 -g -std=gnu11 -ffp-contract=off -DSP_ONE_STRING $(RT_CFLAGS) \
          $(LIB_DIR_FLAGS) -DFX_FFI=$(FFI) \
-         -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) $(FX_HOOK_LIB) $(FX_EXT_KW) \
+         -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) $(FX_HOOK_LIB) $(FX_EXT_KW) $(FX_UNITS) \
          -Isrc -I$(BUILD) -I$(SPINEL)/lib -I$(SPINEL)/lib/regexp -I$(SPINEL)/vendor/prism/include
 CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(INT_OVERFLOW)
 # spinel 268fb1885 moved the coerce and <=> hooks into the runtime library
@@ -268,6 +272,13 @@ FX_HOOK_LIB := $(if $(shell grep -l sp_user_coerce_hook_lib $(SPINEL)/lib/spinel
 # a method to its row (src/walk.c). The flag is in BASE_CFLAGS, so the
 # host build and the build kit have it. Read off the source of the compiler.
 FX_EXT_KW := $(if $(shell grep -l sp_ext_send_kw $(SPINEL)/src/codegen.c 2>/dev/null),-DFX_EXT_KW)
+# A spinel with units (spinel --unit, docs/units.md of spinel) and the
+# threaded runtime of a unit host: the host build then loads the native
+# variants of the cache of the JIT as shared objects (docs/jit.md). The
+# runtime goes in whole and its functions are exported, as a unit calls
+# them; the kernel of a host build is the root of the units. Read off the
+# archive, which make deps builds (make -C spinel runtime-unithost).
+FX_UNITS := $(if $(filter 1,$(THREADS)),$(if $(wildcard $(SPINEL)/lib/libspinel_rt_mt_unithost.a),-DFX_UNITS))
 HOST_CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(HOST_INT_OVERFLOW)
 # macOS: crypt(3) is in libSystem, with no libcrypt to name, and Homebrew
 # keeps libffi and OpenSSL out of the default paths (keg-only). Their
@@ -292,13 +303,22 @@ endif
 else
 CRYPT_LIBS = -lcrypt
 endif
+RT_LINK = $(RT_ARCHIVE)
+ifneq ($(FX_UNITS),)
+RT_ARCHIVE = $(SPINEL)/lib/libspinel_rt_mt_unithost.a
+ifeq ($(HOST_OS),Darwin)
+RT_LINK = -Wl,-force_load,$(RT_ARCHIVE) -Wl,-export_dynamic
+else
+RT_LINK = -Wl,--whole-archive $(RT_ARCHIVE) -Wl,--no-whole-archive -rdynamic
+endif
+endif
 # The prism of the binary: the whole library, made here from the source
 # that spinel fetches (vendor/prism). The libprism.a of spinel leaves the
 # serialization API out, which spinel does not call. The prism gem of
 # --irb calls it through FFI (pm_serialize_parse and others).
 PRISM_DIR = $(SPINEL)/vendor/prism
 PRISM_LIB = $(BUILD)/libprism.a
-LIBS = $(RT_ARCHIVE) $(PRISM_LIB) -lm $(CRYPT_LIBS) $(RT_LIBS) $(FFI_LIBS)
+LIBS = $(RT_LINK) $(PRISM_LIB) -lm $(CRYPT_LIBS) $(RT_LIBS) $(FFI_LIBS)
 
 # The other names of the command (src/xpin.c): links to the binary.
 NAMES = $(BUILD)/ruby $(BUILD)/irb $(BUILD)/xpin
@@ -351,6 +371,7 @@ $(BUILD)/kit.conf: FORCE
 	   printf 'builtins=%s\n' '$(KIT_BUILTINS)'; \
 	   printf 'lib=%s\n' '$(KIT_LIB)'; \
 	   printf 'overflow=%s\n' '$(KIT_OVERFLOW)'; \
+	   printf 'units=%s\n' '$(if $(FX_UNITS),1,0)'; \
 	   printf 'cpath=%s\n' '$(KIT_CPATH)'; \
 	   printf 'library_path=%s\n' '$(KIT_LIBRARY_PATH)'; } > $@.tmp
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
@@ -554,6 +575,20 @@ test-jit: all
 	$(MAKE) host HOST=$(JIT_DIR)/host KERNEL=$(JIT_DIR)/jit.rb HOST_INT_OVERFLOW=PROMOTE
 	FLUXPINEL_JIT=force ruby test/run.rb --require kernel/fluxpinel_cruby.rb --require $(JIT_DIR)/jit.rb \
 	  $(JIT_DIR)/host/fluxpinel $(TEST_DIRS)
+ifneq ($(FX_UNITS),)
+	# the same methods as a shared object of the cache of the host build
+	# (layer 2): the host asks for its directory and its class ids
+	$(MAKE) host
+	rm -rf $(JIT_DIR)/cache $(JIT_DIR)/so
+	mkdir -p $(JIT_DIR)/so
+	info="$$(FLUXPINEL_JIT_INFO=1 FLUXPINEL_JIT_CACHE=$(CURDIR)/$(JIT_DIR)/cache $(HOST)/fluxpinel -e '')" && \
+	  dir=$$(echo "$$info" | cut -f3) && base=$$(( ($$(echo "$$info" | cut -f2) / 64 + 1) * 64 )) && \
+	  mkdir -p $$dir && chmod 700 $$dir && \
+	  $(RUBY) tools/jit_gen.rb --so $$dir/fxjit$$base.so $$base $(JIT_DIR)/so/jit.rb $(SPINEL)/spinel kernel 1 \
+	    $(JIT_DIR)/prof/*.json
+	FLUXPINEL_JIT=force FLUXPINEL_JIT_CACHE=$(CURDIR)/$(JIT_DIR)/cache ruby test/run.rb $(HOST_REQUIRES) \
+	  $(HOST)/fluxpinel $(TEST_DIRS)
+endif
 
 # Every call of a runtime function that parks the green thread gives up the
 # walker lock (FX_UNLOCKED). The audit reads the runtime for the functions
@@ -586,6 +621,7 @@ KERNEL_OVERFLOW = $(shell echo $(HOST_INT_OVERFLOW) | tr A-Z a-z)
 # the spin project. The libraries that the kernel binds with ffi_lib
 # (-lsqlite3) need no entry: the link reads them from the kernel C.
 KERNEL_FLAGS =
+UNIT_ROOT = $(if $(FX_UNITS),--unit-root)
 HOST_LIBS =
 # The classes whose methods the kernel exports by name (host.c reads the
 # table through sp_ext_methods): all of them.
@@ -619,7 +655,7 @@ $(HOST)/embed_mode: FORCE
 $(HOST)/kernel.c: $(KERNEL) kernel/fluxpinel.rb src/kernel_prelude.h $(SPINEL_ID) $(HOST)/kernel.args
 	mkdir -p $(HOST)
 	$(SPINEL)/spinel $(KERNEL) -c -o $@ --force --int-overflow $(KERNEL_OVERFLOW) $(KERNEL_FLAGS) \
-	  --ext-init fx_kernel_init $(if $(KERNEL_ENTRIES),--ext-entry $(KERNEL_ENTRIES)) \
+	  --ext-init fx_kernel_init $(UNIT_ROOT) $(if $(KERNEL_ENTRIES),--ext-entry $(KERNEL_ENTRIES)) \
 	  --ext-class $(KERNEL_EXT_CLASS)
 	# the defines of the kernel before spinel_rt.h, for kernel_prelude.h
 	sed '/^#include "spinel_rt.h"/q' $@ | grep '^#define' > $(HOST)/kernel_defines.h || { rm -f $@; exit 1; }
@@ -644,6 +680,7 @@ $(HOST)/$(HOST_NAME): src/*.c src/*.h $(HOST)/kernel.c $(HOST)/entries.c $(HOST)
               $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) \
               $(HOST)/link.args $(HOST)/kernel.libs $(HOST)/embed_mode $(EMBED_INC) $(PRISM_LIB)
 	$(CC) $(HOST_CFLAGS) -I$(HOST) -DFX_KERNEL=fx_kernel_init $(if $(KERNEL_MAIN),'-DFX_KERNEL_MAIN="$(KERNEL_MAIN)"') \
+	  -DFX_JIT_ID='"'"$$(cksum < $(HOST)/kernel.c | tr ' ' -)"'"' \
 	  -include src/kernel_prelude.h -include $(HOST)/kernel.c \
 	  -include $(HOST)/entries.c -include $(HOST)/ivars.c $$(cat $(BUILD)/off.flags) -o $@ src/main.c \
 	  $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) $(LIBS) $(HOST_LIBS) $$(cat $(HOST)/kernel.libs)
@@ -959,6 +996,8 @@ ifeq ($(SPINEL),$(DEPS_SPINEL))
 endif
 	MAKEFLAGS= $(MAKE) -C $(SPINEL) deps
 	MAKEFLAGS= $(MAKE) -C $(SPINEL) -j$(SPINEL_JOBS)
+	if grep -q '^runtime-unithost:' $(SPINEL)/Makefile; then \
+	  MAKEFLAGS= $(MAKE) -C $(SPINEL) -j$(SPINEL_JOBS) runtime-unithost; fi
 	$(MAKE) libs
 
 # Moves the pin to the master of spinel and checks Fluxpinel on it. It stops
@@ -970,7 +1009,7 @@ upgrade_spinel:
 	@if [ -n "$$(git -C $(SPINEL) status --porcelain)" ]; then \
 	  echo "upgrade_spinel: $(SPINEL) has changes" >&2; \
 	  git -C $(SPINEL) status --short >&2; exit 1; fi
-	git -C $(SPINEL) fetch -q $(SPINEL_URL) master
+	git -C $(SPINEL) fetch -q $(SPINEL_UPSTREAM_URL) master
 	git -C $(SPINEL) checkout -q --detach FETCH_HEAD
 	MAKEFLAGS= $(MAKE) -C $(SPINEL) deps
 	MAKEFLAGS= $(MAKE) -C $(SPINEL) -j$(SPINEL_JOBS)
@@ -989,7 +1028,7 @@ upgrade_spinel:
 SPINEL_MASTER_DIR ?= $(CURDIR)/deps/spinel-master
 SPINEL_MASTER_REPORT ?= $(BUILD)/master/report.md
 check-spinel-master:
-	ruby tools/spinel_master.rb check --dir $(SPINEL_MASTER_DIR) --url $(SPINEL_URL) \
+	ruby tools/spinel_master.rb check --dir $(SPINEL_MASTER_DIR) --url $(SPINEL_UPSTREAM_URL) \
 	  --report $(SPINEL_MASTER_REPORT) --jobs $(SPINEL_JOBS)
 
 clean:

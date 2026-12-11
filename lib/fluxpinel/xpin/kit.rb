@@ -39,6 +39,12 @@ module Fluxpinel
         define_method(name) { @values[name] }
       end
 
+      # the spinel of the kit has units (spinel --unit): a binary can load
+      # shared objects of the JIT (FX_UNITS of the Makefile)
+      def units?
+        @values["units"] == "1"
+      end
+
       # What a binary of a project records, so that `xpin run` sees a
       # Fluxpinel that is not the one of the build: the version of
       # Fluxpinel and the revision of spinel (kit.conf), and the time of

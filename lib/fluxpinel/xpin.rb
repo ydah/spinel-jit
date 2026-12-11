@@ -24,6 +24,7 @@ require_relative "xpin/spin"
 require_relative "xpin/profile"
 require_relative "xpin/promote"
 require_relative "xpin/jit"
+require_relative "xpin/jit_cache"
 
 module Fluxpinel
   module Xpin
@@ -39,6 +40,8 @@ module Fluxpinel
       when "run" then Run.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "profile" then Profile.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "promote" then return Promote.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
+      when "jit" then return JitCache.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
+      when "jitd" then return JitCache.new(prog, Kit.read(kit_conf), Dir.pwd).daemon(args)
       when "status" then return Status.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "check" then return Check.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "console" then Console.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
