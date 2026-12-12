@@ -5,22 +5,24 @@ that spinel should fix, instead of fixing it in spinel. Add an entry
 each time a new workaround goes in, and remove the workaround when the
 fix reaches the pin (`SPINEL_COMMIT`).
 
-The pin is `fc3c57347` (the branch `jit-kernel-iface` of ydah/spinel, on
-`units-iface` `6216596e6`). Each reproducer below was run on it. `S` is
+The pin is `a6767fcca` (the branch `jit-kernel-iface` of ydah/spinel: a
+merge of `units-iface` `2dc324f684`, which has the master of matz/spinel
+`08c8b1274`). Each reproducer below was run on it, and on a build of
+`08c8b1274` alone. `S` is
 the spinel checkout (`spinel/`).
 
 | ID | Title | Status |
 |---|---|---|
-| W1 | `case/in` with a String pattern on a Float or Symbol emits C that does not compile | fixed upstream in `0102de4496` (PR #14623); the workaround stays until the pin has that commit |
+| W1 | `case/in` with a String pattern on a Float or Symbol emits C that does not compile | fixed upstream in `0102de4496` (PR #14623); workaround removed in `92b2114` |
 | W2 | The init of a unit sets the runtime hooks of the process | fixed on the fork branch `units-runtime` in `f96f977a0`; the workaround is gone |
 | W3 | An interface cannot start at class id 0 | open |
 | W4 | `--ext-class all` with `--use` reopens an imported class | open |
 | W5 | The root of the units cannot own an interface | open |
-| W6 | A break out of a block that the value of `loop` yields to ends the process | fixed on the fork branch `jit-kernel-iface` in `fc3c57347`; the workaround is gone |
+| W6 | A break out of a block that the value of `loop` yields to ends the process | open upstream (it still fails at `08c8b1274`); fixed on the fork branch `jit-kernel-iface` in `fc3c57347`, so the workaround is gone |
 
 ## W1: `case/in` with a String pattern on a Float or Symbol emits C that does not compile
 
-- Seen at: `c37cf0644` (matz/spinel), and still at the pin.
+- Seen at: `c37cf0644` (matz/spinel), up to `fc3c57347`.
 - Symptom: spinel writes `_t1 == ((char *)...)` with `_t1` a `double`, and
   the C compiler stops.
 - Reproducer (`w1.rb`):
@@ -39,18 +41,18 @@ the spinel checkout (`spinel/`).
 
   `$S/spinel w1.rb -o w1` gives
   `w1.rb:4: error: invalid operands to binary expression ('sp_float' (aka 'double') and 'char *')`.
-- What this repository does: the check of a unit of the JIT
-  (`Jit#check` in `lib/fluxpinel/xpin/jit.rb`) compiles the unit with
-  `-fsyntax-only` and leaves out each method at a line that the C
-  compiler refuses (`build/jit/jit.txt` gives the reason).
+- What this repository did: the check of a unit of the JIT
+  (`Jit#check` in `lib/fluxpinel/xpin/jit.rb`) compiled the unit with
+  `-fsyntax-only` and left out each method at a line that the C
+  compiler refused.
 - What spinel should do: the codegen of a value pattern of `case/in`
   should test the class of the subject before it compares, or leave out
   an arm whose pattern cannot match the static type of the subject (the
   pattern codegen of `src/codegen*.c`).
 - Status: fixed upstream in `0102de4496` (PR #14623, "A literal pattern
-  never matches a scalar subject of another kind"). The pin does not have
-  that commit yet, so the check of the unit stays; remove this entry when
-  the pin has it.
+  never matches a scalar subject of another kind"). The reproducer passes
+  on the pin, and `92b2114` removed the check of the C of a unit (the
+  check that spinel accepts each method stays: it is not a workaround).
 
 ## W2: The init of a unit sets the runtime hooks of the process
 
@@ -71,7 +73,7 @@ the spinel checkout (`spinel/`).
 
 ## W3: An interface cannot start at class id 0
 
-- Seen at: `290f7d754` (`units-iface`), and still at the pin.
+- Seen at: `290f7d754` (`units-iface`), and still at the pin `a6767fcca`.
 - Symptom: a unit that uses an interface with `--base 0` stops:
   `the class ids of unit k (from 0) meet those of the unit before it`.
   The pad check (`unit_pad_check`) expects the first pad module at id 0,
@@ -110,7 +112,7 @@ the spinel checkout (`spinel/`).
 
 ## W4: `--ext-class all` with `--use` reopens an imported class
 
-- Seen at: `290f7d754`, and still at the pin.
+- Seen at: `290f7d754`, and still at the pin `a6767fcca`.
 - Symptom: `class A belongs to unit ab: it cannot be reopened to define
   'spinel_ext_fwd__0__new'`. The table of `--ext-class all` adds a
   forwarder `new` to each class, the imported ones too.
@@ -131,7 +133,7 @@ the spinel checkout (`spinel/`).
 
 ## W5: The root of the units cannot own an interface
 
-- Seen at: `290f7d754`, and still at the pin.
+- Seen at: `290f7d754`, and still at the pin `a6767fcca`.
 - Symptom: `spinel k.rb -c --ext-init k_init --unit-root --iface k.iface`
   stops: `--unit-base, --use and --iface need --unit`, and `--unit-root`
   takes no `--unit`. The kernel of a host build is the root, so its
@@ -149,7 +151,8 @@ the spinel checkout (`spinel/`).
 
 ## W6: A break out of a block that the value of `loop` yields to ends the process
 
-- Seen at: `9c5bbbc5e`, and still at `320c1c4eb`.
+- Seen at: `9c5bbbc5e`, up to `320c1c4eb`, and at the master of
+  matz/spinel `08c8b1274` (the reproducer below ends with SIGSEGV there).
 - Symptom: `loop` as the value of an expression (the tail of a def, for
   one) has a handler of `StopIteration`. A `break` to a scope outside the
   loop that passes the handler (`sp_brk_throw` with `sp_unwind_resume`)

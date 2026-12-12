@@ -25,7 +25,8 @@ the parts that are not, and the numbers.
 | M3 | layer 3 | done | the checks of M2, and the online checks of `test/jit.rb` |
 | - | the second half of layer 2 (the classes of the kernel) | done | the JIT-forced run of `make test-host` |
 
-The pin is the branch `jit-kernel-iface` of ydah/spinel (`fc3c57347`):
+The pin is the branch `jit-kernel-iface` of ydah/spinel (`a6767fcca`, on
+the master of matz/spinel `08c8b1274`):
 the units of spinel (`units-runtime`, `units-iface`) and two fixes of
 spinel: `spinel iface` and the handler of `loop` (docs/spinel-workarounds.md). A spinel with no units
 builds Fluxpinel as before, with layer 2 static only: the Makefile reads
@@ -208,8 +209,8 @@ take objects of the kernel.
 The forced run found places where spinel does not do what this needs.
 [spinel-workarounds.md](spinel-workarounds.md) lists each one, with a
 reproducer and what this repository does instead. One example: `case v
-in ... in "" then ...` with `v` a `Float` writes C that does not
-compile (W1); the check of the unit leaves the method out.
+in ... in "" then ...` with `v` a `Float` wrote C that did not compile
+(W1), until spinel fixed it.
 
 ## Layer 2: a cache of shared objects (M2)
 
