@@ -637,9 +637,7 @@ module Fluxpinel
         mode = @base.positive? ? ["--unit", "fxjit#{@base}", "--unit-base", @base.to_s, *uses]
                                : ["--ext-init", "fx_kernel_init", "--ext-class", "all"]
         out, st = Open3.capture2e(@spinel, file, "-c", "-o", c, "--force", "--int-overflow", @overflow, *mode)
-        return [out, false] unless st.success?
-        out, st = Open3.capture2e("#{@cc} #{@cflags} -fsyntax-only -w #{c.shellescape}")
-        [out.lines.grep(/error:/).join, st.success?]
+        [out, st.success?]
       end
 
       def relative(path, dir) = Jit.relative(path, dir)
