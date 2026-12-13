@@ -1,126 +1,87 @@
 name: CI
 
+# The checks of Fluxpinel and its JIT on the branch fluxpinel-jit of
+# ydah/spinel, where the code is. Fluxpinel builds on the spinel of the
+# same tree.
+
 on:
   push:
     branches: [master]
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
   pull_request:
     branches: [master]
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-  # the weekly check of the master of spinel (the job spinel-master)
+  # the branch moves on its own: a weekly run tells whether it still passes
   schedule:
     - cron: '0 3 * * 1'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # The checks on the pinned spinel (SPINEL_COMMIT).
-  pinned:
-    if: github.event_name != 'schedule'
+  fluxpinel-jit:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          repository: ydah/spinel
+          ref: fluxpinel-jit
+          persist-credentials: false
 
-      # test/run.rb compares the output of Fluxpinel with CRuby 4.0.
+      - run: git log -1 --format='fluxpinel-jit: %H %s'
+
+      # The tests compare the output of Fluxpinel with CRuby 4.0.
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "4.0"
 
       - name: Install libffi (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libffi-dev
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libffi-dev
 
       - name: Install libffi and OpenSSL (macOS)
         if: runner.os == 'macOS'
         run: brew install libffi openssl
 
-      - name: Install the gems of the tests
+      # spinel, with the runtime of a unit host that layers 2 and 3 of
+      # the JIT link (make deps of fluxpinel builds it)
+      - name: Build spinel
+        working-directory: fluxpinel
+        run: make SPINEL_JOBS=$(getconf _NPROCESSORS_ONLN) deps
+
+      - name: Fetch the gems of the tests
+        working-directory: fluxpinel
         run: make gems
 
-      - name: Restore spinel
-        id: spinel-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: spinel
-          key: spinel-${{ runner.os }}-${{ hashFiles('SPINEL_COMMIT') }}
-
-      - name: Fetch and build spinel
-        run: make -j$(getconf _NPROCESSORS_ONLN) deps
-
-      - name: Save spinel
-        if: steps.spinel-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: spinel
-          key: ${{ steps.spinel-cache.outputs.cache-primary-key }}
-
-      - name: Build
+      - name: Build Fluxpinel
+        id: build
+        working-directory: fluxpinel
         run: make -j$(getconf _NPROCESSORS_ONLN)
 
       - name: make test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: fluxpinel
         run: make test
 
       - name: make test-jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: fluxpinel
         run: make test-jit
 
       - name: make test-host
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: fluxpinel
         run: make test-host
 
       - name: make regress
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: fluxpinel
         run: make regress
-
-  # The same checks on the master of spinel, with no pin. A failure tells
-  # that a change of spinel breaks this repository before the pin moves.
-  # It does not make the run red.
-  spinel-master:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "4.0"
-
-      - name: Install libffi
-        run: sudo apt-get update && sudo apt-get install -y libffi-dev
-
-      - name: Install the gems of the tests
-        run: make gems
-
-      - name: Fetch and build spinel master
-        run: |
-          git clone -q --depth 1 https://github.com/matz/spinel.git spinel
-          git -C spinel log -1 --format='spinel master: %H %s'
-          make -C spinel deps
-          make -C spinel -j$(nproc)
-
-      - name: Fetch the libraries of IRB
-        run: make libs SPINEL_PIN=0
-
-      - name: Build
-        run: make -j$(nproc) SPINEL_PIN=0
-
-      - name: make test
-        run: make test SPINEL_PIN=0
-
-      - name: make test-jit
-        run: make test-jit SPINEL_PIN=0
-
-      - name: make test-host
-        run: make test-host SPINEL_PIN=0
-
-      - name: make regress
-        run: make regress SPINEL_PIN=0

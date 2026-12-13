@@ -1,6 +1,6 @@
 # The JIT of Fluxpinel
 
-This document describes the JIT of this repository: how the interpreter
+This document describes the JIT of Fluxpinel: how the interpreter
 finds its hot methods, and how spinel makes native code of them. The
 design document (Japanese, "01 JIT", second edition) has the reasons and
 the prior art. This document has the parts that are built, the status of
@@ -10,7 +10,7 @@ the parts that are not, and the numbers.
 
 | Layer | What it does | Status |
 |---|---|---|
-| 1 | The interpreter records each def: its calls and the kinds of its arguments. `xpin promote` proposes the files for `aot` and the RBS types of the next build. | done (M0) |
+| 1 | The interpreter records each def: its calls and the kinds of its arguments. `xpin promote` proposes the files for `native_root` and the RBS types of the next build. | done (M0) |
 | 2, static | `xpin build` with `jit = "static"` compiles native variants of the hot methods of the profile into the kernel. The interpreter calls a variant when the kinds of the arguments match. | done (M1) |
 | 2 | The variants go in a shared object that the interpreter loads at start, from a cache. A variant can take an object of a class of the kernel and call its methods in C. | done (M2, and the second half of layer 2) |
 | 3 | The interpreter compiles a variant while the program runs, in a child process, and loads it. | done (M3) |
@@ -25,10 +25,12 @@ the parts that are not, and the numbers.
 | M3 | layer 3 | done | the checks of M2, and the online checks of `test/jit.rb` |
 | - | the second half of layer 2 (the classes of the kernel) | done | the JIT-forced run of `make test-host` |
 
-The pin is the branch `jit-kernel-iface` of ydah/spinel (`a6767fcca`, on
-the master of matz/spinel `08c8b1274`):
-the units of spinel (`units-runtime`, `units-iface`) and two fixes of
-spinel: `spinel iface` and the handler of `loop` (docs/spinel-workarounds.md). A spinel with no units
+The JIT is on the branch `fluxpinel-jit` of ydah/spinel, and Fluxpinel
+builds on the spinel of the same tree. That spinel is the branch
+`jit-kernel-iface` (`a6767fcca`, on the master of matz/spinel
+`08c8b1274`): the units of spinel (`units-runtime`, `units-iface`) and
+two fixes of spinel: `spinel iface` and the handler of `loop`
+([spinel-workarounds.md](spinel-workarounds.md)). A spinel with no units
 builds Fluxpinel as before, with layer 2 static only: the Makefile reads
 off `lib/libspinel_rt_mt_unithost.a` (`FX_UNITS`) and
 `bin/spinel-iface` (`FX_IFACE`), and `kit.conf` tells `xpin` (`units=`,
@@ -70,11 +72,11 @@ with the profile on, and adds the profile of the run to
 `xpin promote [--min N] [--write]` reads the profile and proposes:
 
 1. the files of the methods with N calls or more (1000 by default), as
-   candidates for `aot`. A file that spinel refuses is left out, with
+   candidates for `native_root`. A file that spinel refuses is left out, with
    the places that spinel refuses (as `xpin check FILE` shows them).
 2. an RBS file in `sig/` for each candidate. A parameter or a return
    whose kind was always one gets that type; any other gets `untyped`.
-3. the lines `require_relative` that the file of `aot` lacks, as a diff.
+3. the lines `require_relative` that the file of `native_root` lacks, as a diff.
 
 It writes nothing without `--write`. spinel trusts an RBS type and does
 not check it: a value of another kind is read as the declared type
@@ -196,7 +198,7 @@ profile gives, so the run is a test of spinel too. With units, the same
 methods go to a shared object in the cache of the host build of
 `test/kernel/app.rb`, and the tests run again on it.
 
-On the pin, the unit has 358 variants of 344 methods of the tests (61
+On `fluxpinel-jit`, the unit has 358 variants of 344 methods of the tests (61
 of 56 before the variants took self). `build/jit/jit.txt` lists each
 method that is left out, with the reason.
 
@@ -208,7 +210,7 @@ take objects of the kernel.
 
 The forced run found places where spinel does not do what this needs.
 [spinel-workarounds.md](spinel-workarounds.md) lists each one, with a
-reproducer and what this repository does instead. One example: `case v
+reproducer and what the JIT does instead. One example: `case v
 in ... in "" then ...` with `v` a `Float` wrote C that did not compile
 (W1), until spinel fixed it.
 
@@ -220,7 +222,7 @@ jit = "offline"
 ```
 
 The kernel of the binary is the root of the units of spinel
-(`--unit-root`): the functions of Fluxpinel, then the file of `aot`.
+(`--unit-root`): the functions of Fluxpinel, then the file of `native_root`.
 The binary links the threaded runtime of a unit host whole and exports
 it, so a unit that `dlopen` loads calls the runtime of the binary.
 
@@ -298,15 +300,21 @@ the cache.
 
 ## The oracle
 
-`make oracle` on the pin (`320c1c4eb`, the build of the JIT): of 14067
-tests, 11618 agree, 0 aot_differs, 0 shared_differs, 1041 fx_differs, 1
-all_differ (`raise_frame_builtin`, which the oracle at `c37cf0644` has
-too), 21 fx_crash. The Fluxpinel of `c37cf0644` before the JIT
-(`e4eaefe`), on the same tests, gives a wrong answer on each of the
-1041 fx_differs and on 20 of the fx_crash. The one left,
-`tools_alloc_diff`, timed out at 30 s under load and agrees in a run of
-its own. `--agree` runs of both builds on the whole corpus agree, test
-by test, apart from such timeouts and the trap tests under load.
+`make oracle` on `fluxpinel-jit` (spinel `a6767fcca`): of 14322 tests,
+11771 agree, 3 aot_differs, 1 shared_differs, 1082 fx_differs, 1
+all_differ (`raise_frame_builtin`), 30 fx_crash. The Fluxpinel of
+`a6767fcca` before the JIT, on the same spinel and with `TZ=UTC`, gives
+a wrong answer on each of the 1082 fx_differs, on the all_differ and on
+23 of the fx_crash. The 7 fx_crash left (timeouts of `tools_*`,
+`gc_start_keywords` and two `trap_*` tests) and the shared_differs
+(`trap_runs_outside_signal_handler`) ran under a load of more than 100
+on 12 cores; run again, they agree on the JIT build, and the shared_differs
+fails on the build before the JIT too. The 3 aot_differs are the AOT
+side (spinel tools that timed out), where Fluxpinel agrees. So no
+difference comes from the JIT.
+
+On the pin before (`320c1c4eb`), of 14067 tests 11618 agreed and each of
+the 1041 fx_differs differed on the Fluxpinel of `c37cf0644` too.
 
 ## Differences from the procedure
 
@@ -326,9 +334,6 @@ by test, apart from such timeouts and the trap tests under load.
 - The interface of the kernel is written from the C of the kernel and
   `--emit-rbs`, as spinel compiles no root against an interface (W5 of
   spinel-workarounds.md).
-- The repository is a copy of `fluxpinel/` of spinel, made with
-  `git filter-repo --subdirectory-filter fluxpinel` and the history of
-  the repository before the merge (README).
 
 ## Numbers
 
@@ -351,6 +356,22 @@ of 3 to 5 runs.
   and `instance_eval`, so no method of them goes in. The design
   document expects this: a block for each row is a later step.
 - The build of the fib project takes 10 s; the unit adds about a second.
+
+### On `fluxpinel-jit`
+
+spinel `a6767fcca`, the same machine, with other builds running (a load
+of 14 to 20 on 12 cores). The median of 5 runs (7 for logq).
+
+| Program | `FLUXPINEL_JIT=off` | with the unit of the cache | CRuby 4.0.10 |
+|---|---|---|---|
+| `fib(32)` (`bench/fib.rb`, `jit = "offline"`) | 0.84 s | 0.10 s | 0.48 s |
+| logq `errors.rb`, 1M lines (`examples/logq`, `jit = "offline"`) | 0.89 s | 0.91 s | 1.76 s |
+| logq `per_row_block.rb`, 1M lines | 1.72 s | 1.67 s | 1.90 s |
+
+- logq is an `xpin` project now (`native_root = "lib/logq.rb"`): its
+  loops over the rows are native code with or without the JIT. 2
+  methods of `dsl.rb` go in the unit; the other 8 are left out for the
+  reasons below. The two columns are the same within the noise.
 
 ### Layers 2 and 3
 

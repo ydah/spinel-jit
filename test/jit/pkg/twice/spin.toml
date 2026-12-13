@@ -1,4 +1,0 @@
-# A package with the profile of its hot method (jit = "offline")
-[package]
-name = "twice"
-version = "0.1.0"

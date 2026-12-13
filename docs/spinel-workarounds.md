@@ -3,17 +3,18 @@
 This file lists each place where this repository goes around a problem
 that spinel should fix, instead of fixing it in spinel. Add an entry
 each time a new workaround goes in, and remove the workaround when the
-fix reaches the pin (`SPINEL_COMMIT`).
+fix reaches the branch.
 
-The pin is `a6767fcca` (the branch `jit-kernel-iface` of ydah/spinel: a
-merge of `units-iface` `2dc324f684`, which has the master of matz/spinel
+The JIT is on the branch `fluxpinel-jit` of ydah/spinel. Its spinel is
+that of `a6767fcca` (the branch `jit-kernel-iface`: a merge of
+`units-iface` `2dc324f684`, which has the master of matz/spinel
 `08c8b1274`). Each reproducer below was run on it, and on a build of
-`08c8b1274` alone. `S` is
-the spinel checkout (`spinel/`).
+`08c8b1274` alone. `S` is the spinel checkout, the directory above
+`fluxpinel/`.
 
 | ID | Title | Status |
 |---|---|---|
-| W1 | `case/in` with a String pattern on a Float or Symbol emits C that does not compile | fixed upstream in `0102de4496` (PR #14623); workaround removed in `92b2114` |
+| W1 | `case/in` with a String pattern on a Float or Symbol emits C that does not compile | fixed upstream in `0102de4496` (PR #14623); workaround removed in `0e5366a150` |
 | W2 | The init of a unit sets the runtime hooks of the process | fixed on the fork branch `units-runtime` in `f96f977a0`; the workaround is gone |
 | W3 | An interface cannot start at class id 0 | open |
 | W4 | `--ext-class all` with `--use` reopens an imported class | open |
@@ -51,7 +52,7 @@ the spinel checkout (`spinel/`).
   pattern codegen of `src/codegen*.c`).
 - Status: fixed upstream in `0102de4496` (PR #14623, "A literal pattern
   never matches a scalar subject of another kind"). The reproducer passes
-  on the pin, and `92b2114` removed the check of the C of a unit (the
+  on `fluxpinel-jit`, and `0e5366a150` removed the check of the C of a unit (the
   check that spinel accepts each method stays: it is not a workaround).
 
 ## W2: The init of a unit sets the runtime hooks of the process
@@ -73,7 +74,7 @@ the spinel checkout (`spinel/`).
 
 ## W3: An interface cannot start at class id 0
 
-- Seen at: `290f7d754` (`units-iface`), and still at the pin `a6767fcca`.
+- Seen at: `290f7d754` (`units-iface`), and still on `fluxpinel-jit` (`a6767fcca`).
 - Symptom: a unit that uses an interface with `--base 0` stops:
   `the class ids of unit k (from 0) meet those of the unit before it`.
   The pad check (`unit_pad_check`) expects the first pad module at id 0,
@@ -112,7 +113,7 @@ the spinel checkout (`spinel/`).
 
 ## W4: `--ext-class all` with `--use` reopens an imported class
 
-- Seen at: `290f7d754`, and still at the pin `a6767fcca`.
+- Seen at: `290f7d754`, and still on `fluxpinel-jit` (`a6767fcca`).
 - Symptom: `class A belongs to unit ab: it cannot be reopened to define
   'spinel_ext_fwd__0__new'`. The table of `--ext-class all` adds a
   forwarder `new` to each class, the imported ones too.
@@ -133,7 +134,7 @@ the spinel checkout (`spinel/`).
 
 ## W5: The root of the units cannot own an interface
 
-- Seen at: `290f7d754`, and still at the pin `a6767fcca`.
+- Seen at: `290f7d754`, and still on `fluxpinel-jit` (`a6767fcca`).
 - Symptom: `spinel k.rb -c --ext-init k_init --unit-root --iface k.iface`
   stops: `--unit-base, --use and --iface need --unit`, and `--unit-root`
   takes no `--unit`. The kernel of a host build is the root, so its
@@ -189,8 +190,21 @@ the spinel checkout (`spinel/`).
   namespaced class as a parameter type (`(A::B) -> C`) for a keyword
   parameter, as its check looked for any colon. The check now looks for
   `name:` and `?name:` (`tools/iface.rb`).
-- `f96f977a0` on `units-runtime` of ydah/spinel (in the pin): the init of a
+- `f96f977a0` on `units-runtime` of ydah/spinel (in `fluxpinel-jit`): the init of a
   unit passes each runtime hook on by class id (W2).
 - `fc3c57347` on `jit-kernel-iface` of ydah/spinel: the expression form of
   `loop` passes a break unwind through its handler of `StopIteration`
   (W6).
+
+## Known exceptions
+
+These are not workarounds: nothing goes around them, and they are not
+caused by the JIT.
+
+- `test/m3/autoload.rb` under GC stress (`SPINEL_GC_STRESS=2`) ends with
+  SIGBUS now and then: 1 run of `make test` in 6 to 12 on `a6767fcca`.
+  The backtrace is `sp_gc_mark_root_entry_flat` from `fx_require`,
+  `fx_const_load` and `fx_catch`. Fluxpinel without the JIT (the
+  Fluxpinel of `c37cf0644`, on the same spinel) fails the same way, 1 run
+  in 12. In 12 runs of the test alone, neither the branch nor the
+  `fluxpinel/` of `a6767fcca` failed. The cause is not found.

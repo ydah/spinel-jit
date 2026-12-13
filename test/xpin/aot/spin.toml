@@ -1,7 +1,0 @@
-# A project at step 2 of the ladder: one file of native code.
-[package]
-name = "aot"
-version = "0.1.0"
-
-[fluxpinel]
-aot = "lib/aot.rb"
