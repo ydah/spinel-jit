@@ -36,7 +36,8 @@ jobs:
           ref: fluxpinel-jit
           persist-credentials: false
 
-      - run: git log -1 --format='fluxpinel-jit: %H %s'
+      - name: Show the commit of the branch
+        run: git log -1 --format='fluxpinel-jit %H %s'
 
       # The tests compare the output of Fluxpinel with CRuby 4.0.
       - uses: ruby/setup-ruby@v1
@@ -55,7 +56,7 @@ jobs:
       # the JIT link (make deps of fluxpinel builds it)
       - name: Build spinel
         working-directory: fluxpinel
-        run: make SPINEL_JOBS=$(getconf _NPROCESSORS_ONLN) deps
+        run: make deps
 
       - name: Fetch the gems of the tests
         working-directory: fluxpinel
@@ -64,7 +65,7 @@ jobs:
       - name: Build Fluxpinel
         id: build
         working-directory: fluxpinel
-        run: make -j$(getconf _NPROCESSORS_ONLN)
+        run: make -j"$(getconf _NPROCESSORS_ONLN)"
 
       - name: make test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
