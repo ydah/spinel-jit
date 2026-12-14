@@ -19,7 +19,7 @@ that of `a6767fcca` (the branch `jit-kernel-iface`: a merge of
 | W3 | An interface cannot start at class id 0 | open |
 | W4 | `--ext-class all` with `--use` reopens an imported class | open |
 | W5 | The root of the units cannot own an interface | open |
-| W6 | A break out of a block that the value of `loop` yields to ends the process | open upstream (it still fails at `08c8b1274`); fixed on the fork branch `jit-kernel-iface` in `fc3c57347`, so the workaround is gone |
+| W6 | A break out of a block that the value of `loop` yields to ends the process | open upstream (it still fails at `ad36eaca95`); fix proposed in ydah/spinel#18 and matz/spinel#15286; fixed on the fork branch `jit-kernel-iface` in `fc3c57347`, so the workaround is gone |
 
 ## W1: `case/in` with a String pattern on a Float or Symbol emits C that does not compile
 
@@ -183,6 +183,8 @@ that of `a6767fcca` (the branch `jit-kernel-iface`: a merge of
 - Status: fixed on the fork branch (`fc3c57347`, with
   `test/loop_value_break_unwind.rb`). The check is gone from `Jit#scan`,
   and `test/m3/jit_loop_break.rb` runs such breaks in the JIT-forced run.
+  Fix proposed upstream in ydah/spinel#18 and matz/spinel#15286 (the
+  same change on `ad36eaca95`, where the reproducer still fails).
 
 ## Fixed on fork branches
 
